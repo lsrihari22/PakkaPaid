@@ -41,16 +41,18 @@ export function cleanRef(input: string): CleanRef {
 export interface TypedRefs {
   refs: string[]
   loose: string[]
+  appId: string | null
   problem: RefProblem | null
 }
 
 export function readRefs(input: string): TypedRefs {
   const one = cleanRef(input)
-  if (one.ref) return { refs: [one.ref], loose: [], problem: null }
+  if (one.ref) return { refs: [one.ref], loose: [], appId: null, problem: null }
   const refs = extractRefs(input)
-  if (refs.length) return { refs, loose: [], problem: null }
+  if (refs.length) return { refs, loose: [], appId: null, problem: null }
+  if (one.problem === 'phonepe' || one.problem === 'google') return { refs: [], loose: [], appId: input.replace(/\s/g, ''), problem: one.problem }
   const loose = (input.match(/\d[\d\s-]{8,18}\d/g) ?? []).map((run) => run.replace(/\D/g, '')).filter((run) => run.length >= 10 && run.length <= 14)
-  return { refs: [], loose, problem: one.problem }
+  return { refs: [], loose, appId: null, problem: one.problem }
 }
 
 export function refDate(ref: string, near: string): string | null {

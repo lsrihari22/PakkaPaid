@@ -1,0 +1,84 @@
+import { useMemo, useState } from 'react'
+import { indiaDay, longDateTime, shortDate } from '../../../shared/dates.ts'
+import { match } from '../../../shared/engine/match.ts'
+import { rupees } from '../../../shared/engine/money.ts'
+import { groupDigits } from '../../../shared/engine/refs.ts'
+import type { Statement } from '../../../shared/engine/statement.ts'
+import type { OperatorPurchase, OperatorReport } from '../../../shared/types.ts'
+import { api } from '../api.ts'
+import { Results, StatementInput } from '../check.tsx'
+import { Chip, ErrorText, Loading, Problem, Shell, useAction, useLoad, useTitle } from '../ui.tsx'
+
+export function Operator() {
+  const { data, error, reload } = useLoad<{ purchases: OperatorPurchase[]; reports: OperatorReport[] }>('/operator')
+  const [statement, setStatement] = useState<Statement | null>(null)
+  const { busy, error: failed, run } = useAction()
+  const today = indiaDay()
+  useTitle('Operator')
+  const claims = useMemo(
+    () => (data?.purchases ?? []).filter((p) => p.state !== 'rejected').map((p) => ({ id: String(p.id), name: p.organiser, due: p.amountPaise, refs: [p.ref], settled: p.state === 'verified', on: indiaDay(p.createdAt) })),
+    [data],
+  )
+  const outcome = useMemo(() => (statement ? match(claims, statement, [], today) : null), [claims, statement, today])
+  if (error && !data) return <Shell><Problem error={error} retry={reload} /></Shell>
+  if (!data) return <Shell><Loading /></Shell>
+  const decide = (ids: string[], state: 'verified' | 'rejected') => run(async () => (await api('/operator/purchases', 'POST', { ids: ids.map(Number), state }), await reload()))
+  const open = data.purchases.filter((p) => p.state === 'claimed')
+
+  return (
+    <Shell>
+      <h1>Operator</h1>
+      <ErrorText>{failed}</ErrorText>
+      <section className="step">
+        <h2>Event passes to verify: {open.length}</h2>
+        {open.length > 0 && <StatementInput onChange={setStatement} />}
+        {outcome && (
+          <Results
+            claims={claims}
+            outcome={outcome}
+            statement={statement!}
+            prices={[]}
+            groupAction={(verdict, list) => verdict === 'paid' && <button type="button" className="button primary" disabled={busy} onClick={() => decide(list.map(({ claim }) => claim.id), 'verified')}>Verify {list.length}</button>}
+          />
+        )}
+        <ul className="rows">
+          {data.purchases.map((p) => (
+            <li key={p.id}>
+              <div className="who">
+                <strong>{p.organiser}</strong>
+                <span>{rupees(p.amountPaise)}</span>
+                <Chip tone={p.state === 'verified' ? 'good' : p.state === 'rejected' ? 'bad' : 'wait'}>{p.state === 'claimed' ? 'To verify' : p.state === 'verified' ? 'Verified' : 'Refused'}</Chip>
+              </div>
+              <p>{p.eventTitle}, {p.email}, <span className="number">{groupDigits(p.ref)}</span>, {shortDate(p.createdAt)}</p>
+              {p.state === 'claimed' && (
+                <div className="acts">
+                  <button type="button" className="button small" disabled={busy} onClick={() => decide([String(p.id)], 'verified')}>Verify</button>
+                  <button type="button" className="button small" disabled={busy} onClick={() => decide([String(p.id)], 'rejected')}>Refuse</button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+        {!data.purchases.length && <p className="quiet">No passes sold yet.</p>}
+      </section>
+      <section className="step">
+        <h2>Reported pages: {data.reports.length}</h2>
+        <ul className="rows">
+          {data.reports.map((r) => (
+            <li key={r.id}>
+              <div className="who"><strong>{r.title}</strong>{r.blocked && <Chip tone="bad">Taken down</Chip>}</div>
+              <p>{r.reason}{r.contact && ` (${r.contact})`}</p>
+              <p className="quiet">{r.organiser}, {r.email}, {longDateTime(r.createdAt)}</p>
+              <div className="acts">
+                <a className="button small" href={`/e/${r.slug}`} target="_blank" rel="noreferrer">Open</a>
+                <button type="button" className="button small" disabled={busy} onClick={() => run(async () => (await api(`/operator/events/${r.eventId}/block`, 'POST', { blocked: !r.blocked }), await reload()))}>{r.blocked ? 'Put back online' : 'Take down'}</button>
+                <button type="button" className="button small" disabled={busy} onClick={() => run(async () => (await api(`/operator/reports/${r.id}/close`, 'POST'), await reload()))}>Done</button>
+              </div>
+            </li>
+          ))}
+        </ul>
+        {!data.reports.length && <p className="quiet">Nothing reported.</p>}
+      </section>
+    </Shell>
+  )
+}

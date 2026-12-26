@@ -11,7 +11,7 @@
     "dev": "node scripts/db.mjs start && concurrently -n API,WEB \"tsx watch server/main.ts\" \"vite\"",
     "build": "vite build",
     "start": "tsx server/main.ts",
-    "demo": "node scripts/db.mjs start && vite build && tsx server/demo.ts",
+    "demo": "node scripts/db.mjs start && vite build && tsx scripts/demo.ts",
     "operator": "tsx server/operator-cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/db.mjs start && vitest run",

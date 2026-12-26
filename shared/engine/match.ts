@@ -9,7 +9,7 @@ export interface Claim {
   refs: string[]
   loose?: string[]
   problem?: RefProblem | null
-  code?: string
+  codes?: string[]
   on?: string | null
   settled?: boolean
 }
@@ -108,7 +108,10 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
   for (const row of rows) {
     for (const ref of new Set([...row.refs, rowKey(row)])) byRef.set(ref, [...(byRef.get(ref) ?? []), row])
   }
-  const codes = new Map(claims.flatMap((claim) => (claim.code ? [[claim.code.toUpperCase(), claim] as const] : [])))
+  const codes = new Map<string, Claim[]>()
+  for (const claim of claims) {
+    for (const code of claim.codes ?? []) if (code.length >= 8) codes.set(code.toUpperCase(), [...(codes.get(code.toUpperCase()) ?? []), claim])
+  }
   const codeRows = new Map<string, Row[]>()
   if (codes.size) {
     const lengths = new Set([...codes.keys()].map((code) => code.length))
@@ -116,8 +119,7 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
       const text = tight(row.text)
       for (const length of lengths) {
         for (let i = 0; i + length <= text.length; i++) {
-          const claim = codes.get(text.slice(i, i + length))
-          if (claim) codeRows.set(claim.id, [...(codeRows.get(claim.id) ?? []), row])
+          for (const claim of codes.get(text.slice(i, i + length)) ?? []) codeRows.set(claim.id, [...(codeRows.get(claim.id) ?? []), row])
         }
       }
     }

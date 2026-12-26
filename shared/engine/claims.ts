@@ -108,7 +108,7 @@ export function toClaims(sheet: FormSheet, columns: FormColumns, everyone: numbe
     const name = cell(row, columns.name)
     const contact = cell(row, columns.contact)
     if (!typed && !name && !contact) return
-    const { refs, loose, problem } = readRefs(typed)
+    const { refs, loose, appId, problem } = readRefs(typed)
     const due = columns.amount >= 0 ? amountIn(cell(row, columns.amount)) : everyone
     if (!due) {
       noAmount++
@@ -121,7 +121,7 @@ export function toClaims(sheet: FormSheet, columns: FormColumns, everyone: numbe
     }
     seen.add(key)
     claims.push({
-      id: String(index), row: index, name: name || contact || `Row ${index + 2}`, contact, typed, due, refs, loose, problem,
+      id: String(index), row: index, name: name || contact || `Row ${index + 2}`, contact, typed, due, refs, loose, problem, codes: appId ? [appId] : [],
       on: findDate(cell(row, columns.time), today, order)?.iso ?? null,
     })
   })

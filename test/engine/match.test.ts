@@ -64,7 +64,15 @@ describe('who paid', () => {
 
   test('the ticket code in the payment note is enough, even without a number', () => {
     const s = statement([['2026-12-12', 50_000, B, 'RAHUL KUMAR', 'credit', `UPI/${B}/RAHUL KUMAR/PP7K\n3QXA`]])
-    expect(one([claim('a', [], { code: 'PP7K3QXA' })], s).a).toMatchObject({ verdict: 'paid', rows: [0] })
+    expect(one([claim('a', [], { codes: ['PP7K3QXA'] })], s).a).toMatchObject({ verdict: 'paid', rows: [0] })
+  })
+
+  test('an app’s own ID is found when the report contains it, and shared IDs are still noticed', () => {
+    const s = statement([['2026-12-12', 50_000, B, 'RAHUL KUMAR', 'credit', `PAYMENT T2612121022119876543210 ${B}`]])
+    const { appId } = readRefs('T2612121022119876543210')
+    expect(one([claim('a', [], { codes: [appId!] })], s).a).toMatchObject({ verdict: 'paid', rows: [0] })
+    const r = one([claim('a', [], { codes: [appId!] }), claim('b', [], { codes: [appId!] })], s)
+    expect([r.a!.verdict, r.b!.verdict]).toEqual(['reused', 'reused'])
   })
 
   test('money that went back does not count', () => {
@@ -230,7 +238,7 @@ describe('rules that must hold for any list', () => {
       from: '2026-12-01', to: '2026-12-28', coveredTo: '2026-12-30', sidesKnown: true, balance: { checked: 0, ok: 0 }, unread: 0,
     }
     const claims: Claim[] = Array.from({ length: 3000 }, (_, i) => ({
-      id: String(i), name: list[i]!.name, due: list[i]!.paise, refs: [r.chance(0.3) ? upiRef(list[i]!.date, r) : list[i]!.ref], code: `PP${String(i).padStart(6, 'A')}`, on: list[i]!.date,
+      id: String(i), name: list[i]!.name, due: list[i]!.paise, refs: [r.chance(0.3) ? upiRef(list[i]!.date, r) : list[i]!.ref], codes: [`PP${String(i).padStart(6, 'A')}`], on: list[i]!.date,
     }))
     const start = performance.now()
     match(claims, s, [], '2026-12-31')
