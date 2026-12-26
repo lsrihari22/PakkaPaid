@@ -31,8 +31,9 @@ The terminal prints the addresses, two logins and a made-up bank statement to dr
 
 ## The bank statement stays on the device
 
-The browser reads and matches the statement. For each confirmed person only the payment number, amount and date are saved.
-A [browser test](e2e/flow.spec.ts) records every request during a check and fails if anything else from the statement is sent.
+The browser reads and matches the statement. For each confirmed person the payment number, amount and date are saved, and for
+each check the last date and the number of payments. A [browser test](e2e/flow.spec.ts) records every request during a check and
+fails if the file, its password or anyone else's payment is sent.
 
 ## Limits you should know
 

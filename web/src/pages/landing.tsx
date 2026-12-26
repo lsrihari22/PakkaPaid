@@ -85,7 +85,7 @@ function Demo() {
 }
 
 const FAQ: [string, string][] = [
-  ['Is my bank statement uploaded?', 'No. Your browser reads the file on your own device. For each matched registration, only the payment number, amount and date are saved.'],
+  ['Is my bank statement uploaded?', 'No. Your browser reads the file on your own device. For each person you confirm, the payment number, amount and date are saved. We also keep the last date in the statement and how many payments it has.'],
   ['Does the money go through PakkaPaid?', 'No. People pay straight to your UPI ID, so there is no commission and no waiting for a payout.'],
   ['Which statements can it read?', 'PDF (also with a password), Excel and CSV. It is built for the layouts of HDFC, SBI, ICICI, Axis, Kotak, PNB, Canara, Google Pay, PhonePe and Paytm. If lines cannot be read, the page tells you instead of guessing.'],
   ['What if someone typed the number wrong?', 'If a payment of the same amount is one or two digits away, you see both numbers and decide. Nothing uncertain is confirmed without your click.'],

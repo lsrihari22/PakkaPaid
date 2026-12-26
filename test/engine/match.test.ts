@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import { addDays } from '../../shared/engine/dates.ts'
 import { evidenceOf, match, sameName, type Claim, type Result } from '../../shared/engine/match.ts'
-import { extractRefs, readRefs, refDate, refDistance } from '../../shared/engine/refs.ts'
+import { counted, extractRefs, nearestTo, readRefs, refDate, refDistance } from '../../shared/engine/refs.ts'
 import type { Row, Statement } from '../../shared/engine/statement.ts'
 import { payments, random, upiRef } from './bank.ts'
 
@@ -170,6 +170,28 @@ describe('payment numbers', () => {
     expect(refDistance('634612345678', '634612345687')).toBe(1)
     expect(refDistance('634612345678', '63461234567')).toBe(1)
     expect(refDistance('634612345678', '634699990000', 2)).toBe(3)
+  })
+
+  test('the quick search for typos finds exactly what the full comparison finds', () => {
+    const r = random(77)
+    let near = 0
+    for (let i = 0; i < 20_000; i++) {
+      const digits = Array.from({ length: 12 }, () => String(r.int(0, r.chance(0.5) ? 9 : 2)))
+      const other = r.chance(0.3) ? Array.from({ length: 12 }, () => String(r.int(0, 2))) : [...digits]
+      for (let edits = r.int(0, 4); edits > 0; edits--) {
+        const at = r.int(0, other.length - 2)
+        const kind = r.int(0, 3)
+        if (kind === 0) other[at] = String(r.int(0, 9))
+        else if (kind === 1) other.splice(at, 1)
+        else if (kind === 2) other.splice(at, 0, String(r.int(0, 9)))
+        else [other[at], other[at + 1]] = [other[at + 1]!, other[at]!]
+      }
+      const [a, b] = [digits.join(''), other.join('')]
+      const expected = refDistance(a, b) <= 2
+      if (expected) near++
+      expect([a, b, nearestTo([a], 2)(counted([b]))]).toEqual([a, b, expected])
+    }
+    expect(near).toBeGreaterThan(5000)
   })
 })
 

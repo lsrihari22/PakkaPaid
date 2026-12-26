@@ -21,7 +21,8 @@ export const Privacy = () => (
   <Page title="Privacy">
     <p>PakkaPaid helps organisers see which event fees really arrived. This page says what is stored, who sees it and when it is deleted.</p>
     <h2>Bank statements</h2>
-    <p>The statement is read by the browser on the organiser’s own device. The file, its password and its other lines are not sent to us. When the organiser confirms a registration, we save three things with it: the payment number, the amount and the date.</p>
+    <p>The statement is read by the browser on the organiser’s own device. The file, its password and its other lines are not sent to us. When the organiser confirms a registration, we save the payment number, the amount and the date with it. If the line has no number, we save a short code made from it instead, to notice if it is used twice.</p>
+    <p>For each check we also save the last date in the statement, how many payments it has, and how many people were found paid or not. The event page shows from this when the last check was.</p>
     <p>In the free checker, the form answers also stay on the device. Nothing from it is sent to us.</p>
     <h2>If you register for an event</h2>
     <p>We store your name, email, phone number, your answers, and the payment numbers you give. The organiser of that event sees them. Volunteers at the gate see your name, ticket and code, but not your phone or email.</p>

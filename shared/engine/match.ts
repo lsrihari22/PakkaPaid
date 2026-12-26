@@ -1,5 +1,5 @@
 import { addDays, daysBetween } from './dates.ts'
-import { refDate, refDistance, type RefProblem } from './refs.ts'
+import { counted, nearestTo, refDate, type RefProblem } from './refs.ts'
 import type { Row, Statement } from './statement.ts'
 
 export interface Claim {
@@ -198,10 +198,12 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
     wishes.set(row.id, [...(wishes.get(row.id) ?? []), claim.id])
   }
   const undecided: Claim[] = []
+  const freeRefs = lost.length ? free.map((row) => ({ row, refs: counted(row.refs) })) : []
   for (const claim of lost) {
     const typed = [...claim.refs.filter((ref) => ref.length === 12), ...(claim.loose ?? [])]
-    const near = free.filter((row) => row.refs.some((ref) => typed.some((t) => refDistance(t, ref, 2) <= 2)))
-    if (near.length === 1) wish(claim, near[0]!, 'typo')
+    const isNear = nearestTo(typed, 2)
+    const near = freeRefs.filter(({ refs }) => isNear(refs))
+    if (near.length === 1) wish(claim, near[0]!.row, 'typo')
     else undecided.push(claim)
   }
   const byName: Claim[] = []

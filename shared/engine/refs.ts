@@ -66,6 +66,26 @@ export function refDate(ref: string, near: string): string | null {
   return date.slice(0, 4) === String(year) ? date : null
 }
 
+function digitCounts(ref: string) {
+  const counts = new Uint8Array(10)
+  for (let i = 0; i < ref.length; i++) counts[ref.charCodeAt(i) - 48]!++
+  return counts
+}
+
+export function nearestTo(typed: string[], limit: number) {
+  const wanted = typed.map((ref) => ({ ref, counts: digitCounts(ref) }))
+  return (refs: { ref: string; counts: Uint8Array }[]) =>
+    refs.some((other) =>
+      wanted.some(({ ref, counts }) => {
+        let gap = 0
+        for (let digit = 0; digit < 10; digit++) gap += Math.abs(counts[digit]! - other.counts[digit]!)
+        return gap <= limit * 2 && refDistance(ref, other.ref, limit) <= limit
+      }),
+    )
+}
+
+export const counted = (refs: string[]) => refs.map((ref) => ({ ref, counts: digitCounts(ref) }))
+
 export function refDistance(a: string, b: string, limit = 99): number {
   const width = b.length + 1
   let beforeLast = new Uint8Array(width)

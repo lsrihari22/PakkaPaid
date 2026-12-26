@@ -178,6 +178,10 @@ function place(line: Line, header: Header, today: string): Placed {
       if (a !== b) return a > b ? i : best
       return Math.abs(titles[i]!.x1 - cell.x1) < Math.abs(titles[best]!.x1 - cell.x1) ? i : best
     })
+  const textColumn = (cell: Cell) => {
+    const covered = textColumns.filter((i) => overlap(cell, titles[i]!) >= Math.min(titles[i]!.x1 - titles[i]!.x0, cell.x1 - cell.x0) / 2)
+    return covered.length ? Math.min(...covered) : nearest(cell, textColumns)
+  }
   let anchor = false
 
   line.cells.flatMap((cell) => splitMoney(cell, firstMoney - 12)).forEach((cell, position) => {
@@ -204,7 +208,7 @@ function place(line: Line, header: Header, today: string): Placed {
     if (side >= 0 && /^\(?(cr|dr|credit|debit|c|d)\.?\)?$/i.test(text) && overlap(cell, titles[side]!) > -12) return put(side, text)
     if (columns.status >= 0 && overlap(cell, titles[columns.status]!) > 0) return put(columns.status, text)
     if (/^\d{4}$/.test(text) && overlap(cell, titles[columns.date]!) > 0 && !anchor) return put(columns.date, text)
-    put(textColumns.length ? nearest(cell, textColumns) : spare, text)
+    put(textColumns.length ? textColumn(cell) : spare, text)
   })
   const whole = line.cells.map((cell) => cell.text).join(' ')
   return { line, cells, anchor, ending: ENDING.test(whole), text: [...textColumns, spare].some((i) => cells[i]) }
