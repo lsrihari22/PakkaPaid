@@ -141,6 +141,7 @@ export interface Registration {
   payerName: string
   state: State
   problem: Problem | null
+  problemAt: string | null
   refs: string[]
   claimedAt: string | null
   confirmedAt: string | null

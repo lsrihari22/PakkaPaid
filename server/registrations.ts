@@ -135,6 +135,7 @@ interface Full {
   payer_name: string
   state: State
   problem: Problem | null
+  problem_at: Date | null
   claimed_at: Date | null
   confirmed_at: Date | null
   confirmed_how: ConfirmedHow | null
@@ -238,7 +239,7 @@ const iso = (date: Date | null) => date?.toISOString() ?? null
 
 const present = (r: Full): Registration => ({
   id: r.id, code: r.code, token: r.token, name: r.name, email: r.email, phone: r.phone, ticketId: r.ticket_id, quantity: r.quantity, amountPaise: r.amount_paise,
-  answers: r.answers, payerName: r.payer_name, state: r.state, problem: r.problem, refs: r.refs, claimedAt: iso(r.claimed_at), confirmedAt: iso(r.confirmed_at),
+  answers: r.answers, payerName: r.payer_name, state: r.state, problem: r.problem, problemAt: r.problem ? iso(r.problem_at) : null, refs: r.refs, claimedAt: iso(r.claimed_at), confirmedAt: iso(r.confirmed_at),
   confirmedHow: r.confirmed_how, confirmedRefs: r.confirmed_refs, paidPaise: r.paid_paise, paidOn: r.paid_on, entered: r.entered, enteredAt: iso(r.entered_at),
   createdAt: r.created_at.toISOString(), mail: r.mail,
 })

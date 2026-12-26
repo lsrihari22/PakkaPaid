@@ -190,22 +190,29 @@ describe('events', () => {
 
   test('a blocked organiser cannot go on with another event, and unsent mail is stopped', async () => {
     const { app } = setup(db, { env: { OPERATOR_EMAIL: 'help@pakkapaid.test' } })
-    const { agent, id } = await organiser(app, db)
+    const { agent, email } = await organiser(app, db)
     const boss = await organiser(app, db)
     await db.query('update users set is_operator = true where id = $1', [boss.id])
-    const [reported, second] = [await liveEvent(agent), await liveEvent(agent)]
+    const [reported, second, wrong] = [await liveEvent(agent), await liveEvent(agent), await liveEvent(agent)]
     await registered(app, second)
     const [row] = (await listOf(agent, second)).registrations
     await db.query(`insert into emails (kind, registration_id, recipient, subject, body_text, body_html, next_attempt_at) values ('ticket', $1, 'x@example.com', 's', 't', 'h', now() + interval '1 hour')`, [row!.id])
-    const block = (body: Record<string, unknown>) => boss.agent.post(`/api/operator/events/${reported.id}/block`).send(body).expect(200)
-    await block({ blocked: true, account: true })
-    for (const event of [reported, second]) await request(app).get(`/api/events/${event.slug}`).expect(410)
+    await boss.agent.post(`/api/operator/events/${wrong.id}/block`).send({ blocked: true }).expect(200)
+    await request(app).post(`/api/events/${reported.slug}/report`).send({ reason: 'They took my money' }).expect(200)
+    await agent.delete(`/api/my/events/${reported.id}`).expect(200)
+    const report = async () => (await boss.agent.get('/api/operator')).body.reports.find((r: { email: string }) => r.email === email)
+    const block = async (blocked: boolean) => boss.agent.post(`/api/operator/reports/${(await report()).id}/block`).send({ blocked }).expect(200)
+    await block(true)
+    expect(await report()).toMatchObject({ eventId: null, accountBlocked: true })
+    await request(app).get(`/api/events/${second.slug}`).expect(410)
+    await agent.delete('/api/auth/account').send({ password: 'long enough password' }).expect(403)
     expect((await agent.post('/api/my/events').send(eventDraft()).expect(403)).body.error).toContain('help@pakkapaid.test')
     await agent.post(`/api/my/events/${second.id}/confirm`).send({ how: 'manual', items: [confirmItem(row!.id)] }).expect(403)
     await agent.post(`/api/my/events/${second.id}/tickets`).send({ ids: [row!.id] }).expect(403)
     expect((await db.query('select status, body_text from emails where registration_id = $1', [row!.id])).rows).toEqual([{ status: 'failed', body_text: '' }])
-    await block({ blocked: false, account: true })
-    expect((await db.query('select blocked_at from users where id = $1', [id])).rows).toEqual([{ blocked_at: null }])
+    await block(false)
+    expect(await report()).toMatchObject({ accountBlocked: false })
+    await request(app).get(`/api/events/${wrong.slug}`).expect(410)
     await agent.post(`/api/my/events/${second.id}/confirm`).send({ how: 'manual', items: [confirmItem(row!.id)] }).expect(200)
   })
 

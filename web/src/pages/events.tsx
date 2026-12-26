@@ -2,12 +2,12 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { longDate } from '../../../shared/dates.ts'
 import { rupees } from '../../../shared/engine/money.ts'
-import type { EventStatus, EventSummary } from '../../../shared/types.ts'
+import type { Closed, EventSummary } from '../../../shared/types.ts'
 import { api } from '../api.ts'
 import { Chip, ErrorText, Loading, Problem, Shell, useAction, useApp, useLoad, useTitle } from '../ui.tsx'
 
-export const StatusChip = ({ status, blocked }: { status: EventStatus; blocked: boolean }) =>
-  blocked ? <Chip tone="bad">Taken down</Chip> : status === 'live' ? <Chip tone="good">Open</Chip> : status === 'closed' ? <Chip tone="plain">Closed</Chip> : <Chip tone="warn">Draft</Chip>
+export const StatusChip = ({ closed, blocked }: { closed: Closed; blocked: boolean }) =>
+  blocked ? <Chip tone="bad">Taken down</Chip> : closed === null ? <Chip tone="good">Open</Chip> : closed === 'draft' ? <Chip tone="warn">Draft</Chip> : <Chip tone="plain">{closed === 'over' ? 'Over' : 'Closed'}</Chip>
 
 export function VerifyNotice() {
   const { info } = useApp()
@@ -55,7 +55,7 @@ export function Events() {
                   <strong>{event.title}</strong>
                   <span className="quiet">{longDate(event.startsAt)}</span>
                 </Link>
-                <StatusChip status={event.status} blocked={event.blocked} />
+                <StatusChip closed={event.closed} blocked={event.blocked} />
                 <span>{event.confirmed} confirmed{event.collectedPaise > 0 && `, ${rupees(event.collectedPaise)}`}</span>
                 {event.toCheck > 0 ? <Link className="button small primary" to={`/app/events/${event.id}/check`}>Check {event.toCheck}</Link> : <span />}
               </li>

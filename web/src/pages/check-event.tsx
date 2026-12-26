@@ -8,23 +8,50 @@ import type { ConfirmItem, ConfirmResult, OwnEvent, PassInfo, Problem as Problem
 import { api, whatsApp } from '../api.ts'
 import { Results, StatementInput, type PersonClaim } from '../check.tsx'
 import { PayBox } from '../pay.tsx'
-import { Chip, ErrorText, Field, Loading, Problem, Shell, useAction, useApp, useLoad, useTitle } from '../ui.tsx'
+import { Chip, ErrorText, Field, Loading, Problem, Shell, SureButton, useAction, useApp, useLoad, useTitle } from '../ui.tsx'
 import { question, reminder } from './manage.tsx'
 
 interface EventClaim extends PersonClaim {
   person: Registration
 }
 
-const toClaim = (person: Registration): EventClaim => ({
+const toClaim = (person: Registration, earlier: EventClaim['earlier']): EventClaim => ({
   id: String(person.id), name: person.name, payer: person.payerName, due: person.amountPaise, person, settled: person.state === 'confirmed', codes: [person.code],
   refs: person.state === 'confirmed' && person.confirmedRefs.length ? person.confirmedRefs : person.refs,
   on: person.claimedAt ? indiaDay(person.claimedAt) : null, since: indiaDay(person.createdAt),
+  earlier,
 })
+
+const people = (n: number) => (n === 1 ? '1 person' : `${n} people`)
+
+const someNames = (names: string[]) => (names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '))
+
+type Picked = { claim: EventClaim; result: Result }
+
+interface News {
+  good: string
+  bad: string[]
+}
+
+function newsOf(result: ConfirmResult, names: Map<number, string>, mail: boolean): News {
+  const n = result.confirmed.length
+  const tickets = !mail || !result.mailed ? 'Their tickets are on their pages now.' : result.mailed === n ? 'Their tickets are on the way by email.' : `${result.mailed} of them ${result.mailed === 1 ? 'gets' : 'get'} an email. The others find their ticket on their page.`
+  const who = (ids: number[]) => someNames(ids.map((id) => names.get(id) ?? 'Someone'))
+  const where = [...new Set(result.taken.flatMap((one) => one.where))]
+  const full = [...new Set(result.full.map((one) => one.ticket))]
+  return {
+    good: n ? `${people(n)} confirmed. ${tickets}` : '',
+    bad: [
+      result.taken.length ? `Not confirmed: ${who(result.taken.map((one) => one.id))}. ${where.length ? `The payment was already used for ${someNames(where)}.` : 'The money does not cover them all.'} See “Number used twice” below.` : '',
+      result.full.length ? `Not confirmed: ${who(result.full.map((one) => one.id))}. No seats are left for ${full.join(' and ')}. Raise the seats under Edit, or return the money.` : '',
+    ].filter(Boolean),
+  }
+}
 
 const spentByCancelled = (people: Registration[]): UsedElsewhere[] =>
   people
     .filter((person) => person.state === 'cancelled' && person.confirmedAt !== null && person.amountPaise > 0)
-    .flatMap((person) => (person.confirmedRefs.length ? person.confirmedRefs : person.refs).map((ref) => ({ ref, paise: person.amountPaise, where: `${person.name}, whose registration was cancelled` })))
+    .flatMap((person) => (person.confirmedRefs.length ? person.confirmedRefs : person.refs).map((ref) => ({ id: person.id, ref, paise: person.amountPaise, where: `${person.name}, whose registration was cancelled` })))
 
 const ASKABLE: Partial<Record<Verdict, ProblemKind>> = { missing: 'missing', short: 'short', reused: 'reused', noref: 'noref' }
 
@@ -35,14 +62,19 @@ export function CheckEvent() {
   const event = useLoad<OwnEvent>(`/my/events/${id}`)
   const list = useLoad<RegistrationList>(`/my/events/${id}/registrations`)
   const [statement, setStatement] = useState<Statement | null>(null)
-  const [message, setMessage] = useState('')
+  const [news, setNews] = useState<News>({ good: '', bad: [] })
   const [waiting, setWaiting] = useState(0)
+  const [refused, setRefused] = useState<number[]>([])
+  const [bothAccounts, setBothAccounts] = useState(false)
   const { busy, error, run } = useAction()
   const saved = useRef<Statement | null>(null)
-  const news = useRef<HTMLParagraphElement>(null)
+  const newsBox = useRef<HTMLDivElement>(null)
   useTitle(event.data ? `Check payments, ${event.data.title}` : 'Check payments')
 
-  const claims = useMemo(() => (list.data?.registrations ?? []).filter((r) => r.state !== 'cancelled' && r.amountPaise > 0).map(toClaim), [list.data])
+  const claims = useMemo(() => {
+    const earlier = bothAccounts ? [] : (event.data?.earlierUpi ?? []).map(({ upiId, until }) => ({ account: upiId === event.data!.upiId ? '' : upiId, until }))
+    return (list.data?.registrations ?? []).filter((r) => r.state !== 'cancelled' && r.amountPaise > 0).map((r) => toClaim(r, earlier))
+  }, [list.data, event.data, bothAccounts])
   const outcome = useMemo(
     () => (statement && list.data ? match(claims, statement, [...list.data.usedElsewhere, ...spentByCancelled(list.data.registrations)], today) : null),
     [claims, statement, list.data, today],
@@ -57,8 +89,8 @@ export function CheckEvent() {
   }, [statement, outcome, id])
 
   useEffect(() => {
-    if (message) news.current?.scrollIntoView({ block: 'center' })
-  }, [message])
+    if (news.good || news.bad.length) newsBox.current?.scrollIntoView({ block: 'center' })
+  }, [news])
 
   if (event.error && !event.data) return <Shell><Problem error={event.error} retry={event.reload} /></Shell>
   if (list.error && !list.data) return <Shell><Problem error={list.error} retry={list.reload} /></Shell>
@@ -66,39 +98,58 @@ export function CheckEvent() {
   const own = event.data
   const open = claims.filter((claim) => !claim.settled)
   const claimed = open.filter((claim) => claim.person.state !== 'unpaid').length
+  const oneByOne = statement?.unsure ?? false
+  const before = own.earlierUpi.filter((one) => one.upiId !== own.upiId).at(-1)
+  const limited = info.freePaid !== null && own.pass === 'none' && (waiting > 0 || (claimed > 0 && own.paidConfirmed >= info.freePaid))
 
   const toItem = (claim: EventClaim, result: Result): ConfirmItem => {
     const rows = result.rows.map((row) => statement!.rows[row]!).filter((row) => row.side !== 'debit')
     return {
-      id: claim.person.id, refs: [...new Set(rows.flatMap(evidenceOf))].slice(0, 20),
+      id: claim.person.id, payments: rows.slice(0, 20).map((row) => ({ refs: evidenceOf(row).slice(0, 20), paise: row.paise })),
       paidPaise: result.sharedWith.length || result.verdict === 'reused' ? result.due : result.paid || null, paidOn: rows.at(-1)?.date ?? null,
     }
   }
 
-  const confirm = (picked: { claim: EventClaim; result: Result }[]) =>
+  const send = (body: { how: 'statement' | 'manual'; force: boolean; items: ConfirmItem[] }) =>
     run(async () => {
-      const result = await api<ConfirmResult>(`/my/events/${id}/confirm`, 'POST', { how: 'statement', items: picked.map(({ claim, result }) => toItem(claim, result)) })
-      const n = result.confirmed.length
-      setMessage(n ? `${n} ${n === 1 ? 'person' : 'people'} confirmed. ${info.mail ? 'Their tickets are on the way by email.' : 'Their tickets are on their pages now.'}` : '')
+      const result = await api<ConfirmResult>(`/my/events/${id}/confirm`, 'POST', body)
+      setNews(newsOf(result, new Map(claims.map((claim) => [claim.person.id, claim.name])), info.mail))
       setWaiting(result.waiting)
+      setRefused((old) => [...old, ...result.taken.map((one) => one.id)])
       await Promise.all([list.reload(), event.reload()])
     })
+  const confirm = (picked: Picked[], force = false) => send({ how: 'statement', force, items: picked.map(({ claim, result }) => toItem(claim, result)) })
+  const confirmUnread = (claim: EventClaim) => send({ how: 'manual', force: false, items: [{ id: claim.person.id, payments: [], paidPaise: null, paidOn: null }] })
 
-  const ask = (verdict: Verdict, picked: { claim: EventClaim; result: Result }[]) =>
+  const ask = (verdict: Verdict, picked: Picked[]) =>
     run(async () => {
       const problem = ASKABLE[verdict]!
-      await api(`/my/events/${id}/problems`, 'POST', { items: picked.map(({ claim, result }) => ({ id: claim.person.id, problem, paidPaise: verdict === 'short' ? result.paid : null })) })
-      setMessage(`${picked.length} ${picked.length === 1 ? 'person sees' : 'people see'} on their page what to correct${info.mail ? ', and got an email' : '. You can also send them a WhatsApp message'}.`)
+      const { changed, mailed } = await api<{ changed: number[]; mailed: number }>(`/my/events/${id}/problems`, 'POST', {
+        items: picked.map(({ claim, result }) => ({ id: claim.person.id, problem, paidPaise: verdict === 'short' ? result.paid : null })),
+      })
+      const n = changed.length
+      const how = !mailed ? '. You can also send them a WhatsApp message' : mailed === n ? `, and ${n === 1 ? 'gets' : 'get'} an email` : `. ${mailed} of them get an email`
+      setNews({ good: `${n} ${n === 1 ? 'person sees' : 'people see'} on their page what to correct${how}.`, bad: [] })
       await list.reload()
     })
 
-  const unlocked = async () => {
+  const cancel = (picked: Picked[]) =>
+    run(async () => {
+      const { changed } = await api<{ changed: number[] }>(`/my/events/${id}/change`, 'POST', { action: 'cancel', ids: picked.map(({ claim }) => claim.person.id) })
+      setNews({ good: `${people(changed.length)} cancelled. You can restore them on the event page.`, bad: [] })
+      await Promise.all([list.reload(), event.reload()])
+    })
+
+  const bought = (after: OwnEvent) => {
+    event.setData(after)
     setWaiting(0)
-    setMessage('The free limit is gone for this event. You can confirm the rest now.')
-    await event.reload()
+    setNews({ good: after.pass === 'waiting' ? '' : 'The free limit is gone for this event. You can confirm the rest now.', bad: [] })
   }
 
   const asked = (claim: EventClaim, verdict: Verdict) => claim.person.state === 'problem' && claim.person.problem === ASKABLE[verdict]
+  const silent = (claim: EventClaim, verdict: Verdict) => asked(claim, verdict) && Date.now() - Date.parse(claim.person.problemAt!) > 24 * 3600_000
+  const against = ({ claim, result }: Picked) =>
+    refused.includes(claim.person.id) || (result.verdict === 'reused' && (result.left < result.due || (result.owner !== null && result.owner !== claim.id)))
 
   return (
     <Shell>
@@ -106,16 +157,27 @@ export function CheckEvent() {
       <h1>Check payments</h1>
       <p className="lead">
         {claimed ? `${claimed} ${claimed === 1 ? 'person says' : 'people say'} they paid.` : 'Nobody is waiting for a check right now.'} Add the statement of {own.upiId || 'your account'} to see whose money arrived.
+        {before && ` Payments up to ${shortDate(before.until)} went to ${before.upiId}, so add the statement of that account too.`}
         {own.lastCheck?.coveredTo && ` Your last one went up to ${shortDate(own.lastCheck.coveredTo)}.`}
       </p>
       <StatementInput
         onChange={(next) => {
           setStatement(next)
-          setMessage('')
+          setNews({ good: '', bad: [] })
         }}
       />
-      <p className="live" role="status" ref={news}>{message}</p>
-      {(waiting > 0 || own.pass === 'waiting') && own.pass !== 'claimed' && own.pass !== 'verified' && <Pass event={own} waiting={waiting} onDone={unlocked} />}
+      {before && statement && (
+        <label className="check">
+          <input type="checkbox" checked={bothAccounts} onChange={(e) => setBothAccounts(e.target.checked)} />
+          <span>I added the statement of {before.upiId} too</span>
+        </label>
+      )}
+      <div ref={newsBox}>
+        <p className="live" role="status">{news.good}</p>
+        {news.bad.map((text) => <p key={text} className="notice bad" role="alert">{text}</p>)}
+      </div>
+      {own.pass === 'waiting' && <p className="notice">Your payment for the event pass is being checked. You can confirm more people once it is verified.</p>}
+      {limited && <Pass event={own} waiting={waiting} onDone={bought} />}
       <ErrorText>{error}</ErrorText>
       {outcome && (
         <Results
@@ -127,6 +189,7 @@ export function CheckEvent() {
           counted={(claim, result) => claim.person.state !== 'unpaid' || result.verdict === 'paid'}
           about={(claim) => (claim.person.state === 'unpaid' ? <Chip tone="plain">Did not send a number</Chip> : claim.person.payerName ? <span className="quiet">Paid by {claim.person.payerName}</span> : null)}
           groupAction={(verdict, all) => {
+            if (verdict === 'paid' && oneByOne) return null
             if (verdict === 'paid') {
               const fitting = all.filter(({ result }) => !doubtful(result))
               const mixed = fitting.length > 0 && fitting.length < all.length
@@ -137,20 +200,29 @@ export function CheckEvent() {
                 </div>
               )
             }
-            const problem = ASKABLE[verdict]
+            if (!ASKABLE[verdict]) return null
             const rest = all.filter(({ claim, result }) => !asked(claim, verdict) && result.owner !== claim.id)
-            return problem && rest.length > 0 ? <button type="button" className="button" disabled={busy} onClick={() => ask(verdict, rest)}>Ask {rest.length === 1 ? 'them' : `all ${rest.length}`} to fix it</button> : null
+            const quiet = all.filter(({ claim }) => silent(claim, verdict))
+            const owners = oneByOne || verdict !== 'reused' ? [] : all.filter((one) => one.result.owner === one.claim.id && !against(one))
+            return (
+              <div className="actions">
+                {owners.length > 1 && <button type="button" className="button" disabled={busy} onClick={() => confirm(owners)}>Confirm the {owners.length} whose name fits</button>}
+                {rest.length > 0 && <button type="button" className="button" disabled={busy} onClick={() => ask(verdict, rest)}>Ask {rest.length === 1 ? 'them' : `all ${rest.length}`} to fix it</button>}
+                {quiet.length > 0 && <SureButton busy={busy} sure={`Yes, cancel ${people(quiet.length)}`} onClick={() => cancel(quiet)}>Cancel {quiet.length} who did not answer</SureButton>}
+              </div>
+            )
           }}
-          rowAction={(verdict, claim, result) => verdict === 'paid' ? doubtful(result) && (
+          rowAction={(verdict, claim, result) => verdict === 'paid' ? (doubtful(result) || oneByOne) && (
             <>
               <button type="button" className="button small" disabled={busy} onClick={() => confirm([{ claim, result }])}>Confirm</button>
-              <a className="button small" href={whatsApp(claim.person.phone, question(own, claim.person, result.otherName ? null : statement!.rows[result.rows[0]!]!.date))} target="_blank" rel="noreferrer">WhatsApp</a>
+              {doubtful(result) && <a className="button small" href={whatsApp(claim.person.phone, question(own, claim.person, result.otherName ? null : statement!.rows[result.rows[0]!]!.date))} target="_blank" rel="noreferrer">WhatsApp</a>}
             </>
           ) : (
             <>
-              {(verdict === 'likely' || verdict === 'reused') && <button type="button" className="button small" disabled={busy} onClick={() => confirm([{ claim, result }])}>{verdict === 'likely' ? 'Yes, confirm' : result.owner && result.owner !== claim.id ? 'Confirm anyway' : 'Confirm this one'}</button>}
-              {verdict !== 'outside' && result.owner !== claim.id && <a className="button small" href={whatsApp(claim.person.phone, reminder(own, { ...claim.person, paidPaise: result.paid }, 'problem', ASKABLE[verdict] ?? 'missing'))} target="_blank" rel="noreferrer">WhatsApp</a>}
-              {asked(claim, verdict) && <Chip tone="plain">Already asked</Chip>}
+              {(verdict === 'likely' || verdict === 'reused') && <button type="button" className="button small" disabled={busy} onClick={() => confirm([{ claim, result }], against({ claim, result }))}>{against({ claim, result }) ? 'Confirm anyway' : verdict === 'likely' ? 'Yes, confirm' : 'Confirm this one'}</button>}
+              {verdict === 'unread' && <SureButton className="button small" busy={busy} sure={`Yes, I got ${rupees(claim.due)}`} onClick={() => confirmUnread(claim)}>Confirm by hand</SureButton>}
+              {!['outside', 'unread'].includes(verdict) && result.owner !== claim.id && result.suggestion?.why !== 'side' && <a className="button small" href={whatsApp(claim.person.phone, reminder(own, { ...claim.person, paidPaise: result.paid }, 'problem', ASKABLE[verdict] ?? 'missing'))} target="_blank" rel="noreferrer">WhatsApp</a>}
+              {asked(claim, verdict) && <Chip tone="plain">{silent(claim, verdict) ? `Asked on ${shortDate(claim.person.problemAt!)}` : 'Already asked'}</Chip>}
             </>
           )}
         />
@@ -159,25 +231,21 @@ export function CheckEvent() {
   )
 }
 
-function Pass({ event, waiting, onDone }: { event: OwnEvent; waiting: number; onDone: () => Promise<void> }) {
+function Pass({ event, waiting, onDone }: { event: OwnEvent; waiting: number; onDone: (after: OwnEvent) => void }) {
   const { data: info, error } = useLoad<PassInfo>(`/my/events/${event.id}/pass`)
   const { busy, error: failed, run } = useAction()
   const [ref, setRef] = useState('')
-  if (event.pass === 'waiting') return <p className="notice">Your payment for the event pass is being checked. You can confirm more people once it is verified.</p>
   if (error) return <Problem error={error} />
   if (!info) return <Loading />
   return (
     <section className="card pass-offer" aria-label="Event pass">
-      <h2>{waiting} more {waiting === 1 ? 'person is' : 'people are'} ready to confirm</h2>
-      <p>This event has reached the free limit of confirmed payments. An event pass costs {rupees(info.pricePaise)} once, and removes the limit for this event. Registration stays open either way.</p>
+      <h2>{waiting ? `${waiting} more ${waiting === 1 ? 'person is' : 'people are'} ready to confirm` : 'The free limit is reached'}</h2>
+      <p>This event has {event.paidConfirmed} confirmed payments, as many as are free. An event pass costs {rupees(info.pricePaise)} once, and removes the limit for this event. Registration stays open either way.</p>
       <PayBox upiId={info.upiId} payeeName={info.payeeName} paise={info.pricePaise} note={info.note} />
       <form
         onSubmit={(e) => {
           e.preventDefault()
-          void run(async () => {
-            await api(`/my/events/${event.id}/pass`, 'POST', { ref })
-            await onDone()
-          })
+          void run(async () => onDone(await api<OwnEvent>(`/my/events/${event.id}/pass`, 'POST', { ref })))
         }}
       >
         <Field label="12-digit UPI number of your payment" inputMode="numeric" className="number" required maxLength={40} value={ref} onChange={(e) => setRef(e.target.value)} />

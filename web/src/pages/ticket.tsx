@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router'
+import { timeOf } from '../../../shared/dates.ts'
 import { rupees } from '../../../shared/engine/money.ts'
 import { groupDigits } from '../../../shared/engine/refs.ts'
 import type { Problem as ProblemKind, TicketPage } from '../../../shared/types.ts'
@@ -21,20 +22,20 @@ export function TicketView() {
   const { token = '' } = useParams()
   const { data: page, error, reload, setData } = useLoad<TicketPage>(`/registrations/${token}`)
   useTitle(page ? `${page.event.title}, ${page.name}` : '')
-  const waiting = page?.state === 'checking'
+  const every = !page || page.state === 'confirmed' || page.state === 'cancelled' ? 0 : page.state === 'checking' ? 20_000 : 60_000
   useEffect(() => {
     if (page) rememberRegistration(page.event.slug, token, page.name)
   }, [page, token])
   useEffect(() => {
-    if (!waiting) return
-    const timer = setInterval(() => document.visibilityState === 'visible' && void reload(), 20_000)
+    if (!every) return
+    const timer = setInterval(() => document.visibilityState === 'visible' && void reload(), every)
     const onShow = () => document.visibilityState === 'visible' && void reload()
     document.addEventListener('visibilitychange', onShow)
     return () => {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onShow)
     }
-  }, [waiting, reload])
+  }, [every, reload])
 
   if (error && !page) return <Shell plain><Problem error={error} retry={reload} /></Shell>
   if (!page) return <Shell plain><Loading /></Shell>
@@ -89,6 +90,7 @@ function Payment({ page, token, setPage }: { page: TicketPage; token: string; se
     )
   }
   const checking = page.state === 'checking'
+  const ask = event.contact ? `: ${event.contact}` : ''
   return (
     <>
       <header className="page-head">
@@ -96,24 +98,31 @@ function Payment({ page, token, setPage }: { page: TicketPage; token: string; se
         <h1>{checking ? 'Your payment is being checked' : page.state === 'problem' ? 'Your payment needs a look' : `Pay ${rupees(page.amountPaise)}`}</h1>
         <p>{page.name}, {page.ticket}{page.quantity > 1 && ` for ${page.quantity} people`}</p>
       </header>
-      {checking && (
+      {checking && !page.soldOut && (
         <p className="notice" role="status">
           The organiser compares your number with the bank statement. This can take a day or two. Your QR ticket then appears on this page{event.contact ? '' : '.'}{event.contact && `, and you can ask ${event.contact} if you are in a hurry.`}
         </p>
       )}
       {page.state === 'problem' && <p className="notice bad" role="alert">{WHAT_TO_DO[page.problem!](page)}</p>}
       {page.soldOut ? (
-        <p className="notice bad" role="alert"><strong>Do not pay now.</strong> You did not finish within an hour, and the last seats went to other people. If you already paid, enter the number below and contact the organiser.</p>
+        <p className="notice bad" role="alert">
+          {page.state === 'unpaid' ? (
+            <><strong>Do not pay now.</strong> You did not finish within an hour, and the last seats went to other people. If you already paid, enter the number below and contact the organiser{ask}.</>
+          ) : (
+            <><strong>All seats are taken.</strong> {checking ? 'Your payment number came after your hour was over, so your seat went to someone else.' : 'Your seat went to someone else in the meantime. Do not pay again.'} Contact the organiser for a seat or your money back{ask}.</>
+          )}
+        </p>
       ) : (
         page.state === 'unpaid' && (
           <section className="card">
             <h2>1. Pay {pay.payeeName}</h2>
+            {page.heldUntil && <p>Your seat is kept until {timeOf(page.heldUntil)}. Enter the payment number below before then.</p>}
             <PayBox upiId={pay.upiId} payeeName={pay.payeeName} paise={page.amountPaise} note={page.code} business={pay.business} />
           </section>
         )
       )}
       <PaymentNumber page={page} token={token} setPage={setPage} />
-      {page.state === 'problem' && (
+      {page.state === 'problem' && !page.soldOut && (
         <details className="card">
           <summary>Pay {page.problem === 'short' ? 'the rest' : 'again'}</summary>
           <PayBox upiId={pay.upiId} payeeName={pay.payeeName} paise={page.problem === 'short' && page.paidPaise ? Math.max(100, page.amountPaise - page.paidPaise) : page.amountPaise} note={page.code} business={pay.business} />

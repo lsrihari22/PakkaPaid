@@ -202,6 +202,23 @@ describe('when the statement does not settle it', () => {
     expect(r.a).toMatchObject({ verdict: 'outside', outside: 'after', paid: 30_000, due: 50_000 })
   })
 
+  test('paying too little on the last day of the statement is not put down to a newer payment', () => {
+    const r = one([claim('a', [A], { on: '2026-12-16' })], statement([['2026-12-14', 3_000, A, 'SNEHA']]))
+    expect(r.a).toMatchObject({ verdict: 'short', outside: null, paid: 3_000 })
+  })
+
+  test('someone who added the right number later is not asked again before the statement is new enough', () => {
+    const s = statement([['2026-12-12', 50_000, A, 'ROHAN SINGH']])
+    const rohan = claim('rohan', [A], { name: 'Rohan Singh', settled: true })
+    const aman = (refs: string[]) => claim('aman', refs, { name: 'Aman Verma', on: '2026-12-17' })
+    expect(one([rohan, aman([A])], s).aman!.verdict).toBe('reused')
+    const both = aman([A, upiRef('2026-12-17', random(1))])
+    const r = one([rohan, both], s).aman!
+    expect(r).toMatchObject({ verdict: 'outside', outside: 'after' })
+    expect(explain(both, r, s, () => 'Rohan Singh')).toBe('One of the numbers was also given for Rohan Singh. Your statement ends on 14 Dec. The other payment looks newer.')
+    expect(one([rohan, aman([A, upiRef('2026-12-11', random(2))])], s).aman!.verdict).toBe('reused')
+  })
+
   test('without the day of the answer, the number itself tells the day', () => {
     const r = one([claim('late', [upiRef('2026-12-18', random(1))], { on: null }), claim('fake', [upiRef('2026-12-10', random(2))], { on: null })], statement([['2026-12-12', 50_000, B]]))
     expect(r.late).toMatchObject({ verdict: 'outside', outside: 'after' })

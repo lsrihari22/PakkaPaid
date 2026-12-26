@@ -148,6 +148,28 @@ export function CopyButton({ text, children, className = 'button small', label }
   )
 }
 
+export function SureButton({ children, sure, busy, onClick, className = 'button' }: { children: ReactNode; sure: string; busy: boolean; onClick: () => unknown; className?: string }) {
+  const [asked, setAsked] = useState(false)
+  useEffect(() => {
+    if (!asked) return
+    const timer = setTimeout(() => setAsked(false), 6000)
+    return () => clearTimeout(timer)
+  }, [asked])
+  return (
+    <button
+      type="button"
+      className={asked ? `${className} bad` : className}
+      disabled={busy}
+      onClick={() => {
+        setAsked(!asked)
+        if (asked) onClick()
+      }}
+    >
+      <span aria-live="polite">{asked ? sure : children}</span>
+    </button>
+  )
+}
+
 export const Chip = ({ tone, children }: { tone: 'good' | 'warn' | 'bad' | 'wait' | 'plain'; children: ReactNode }) => <span className={`chip ${tone}`}>{children}</span>
 
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {

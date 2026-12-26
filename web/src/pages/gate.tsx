@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router'
 import { timeOf } from '../../../shared/dates.ts'
 import type { GateEvent, GatePerson, GateScan } from '../../../shared/types.ts'
-import { api, errorText } from '../api.ts'
+import { api, ApiError, errorText, newKey } from '../api.ts'
 import { Scanner } from '../scanner.tsx'
 import { Loading, Problem, useLoad, useTitle } from '../ui.tsx'
 
@@ -36,6 +36,7 @@ export function Gate() {
   const [people, setPeople] = useState<GatePerson[] | null>(null)
   const busy = useRef(false)
   const last = useRef({ code: '', at: 0 })
+  const unanswered = useRef(new Map<string, string>())
   const [again, setAgain] = useState(0)
   useTitle(event ? `Gate, ${event.title}` : 'Gate')
 
@@ -66,15 +67,20 @@ export function Gate() {
     return () => clearTimeout(timer)
   }, [again])
 
-  const attempt = async (work: () => Promise<Shown | null>) => {
+  const attempt = async (path: string, body: { code: string } | { id: number; count: number }, work: (send: <T>() => Promise<T>) => Promise<Shown | null>) => {
     if (busy.current) return
     busy.current = true
+    const action = `${path} ${JSON.stringify(body)}`
+    const key = unanswered.current.get(action) ?? newKey()
+    unanswered.current.set(action, key)
     try {
-      const next = await work()
+      const next = await work((<T,>() => api<T>(`/gate/${token}/${path}`, 'POST', { ...body, attempt: key })))
+      unanswered.current.delete(action)
       if (next) tell(next)
       else setShown(null)
       void reload()
     } catch (e) {
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500) unanswered.current.delete(action)
       last.current = { code: '', at: 0 }
       tell({ tone: 'bad', title: 'Try again', text: errorText(e), person: null })
     } finally {
@@ -90,19 +96,19 @@ export function Gate() {
     }
     last.current = { code, at: now }
     setAgain(0)
-    void attempt(async () => present(await api<GateScan>(`/gate/${token}/scan`, 'POST', { code })))
+    void attempt('scan', { code }, async (send) => present(await send<GateScan>()))
   }
 
   const enter = (person: GatePerson, count: number) =>
-    attempt(async () => {
-      const after = await api<GatePerson>(`/gate/${token}/enter`, 'POST', { id: person.id, count })
+    attempt('enter', { id: person.id, count }, async (send) => {
+      const after = await send<GatePerson>()
       setPeople((list) => list?.map((one) => (one.id === after.id ? after : one)) ?? null)
       return { tone: 'good', title: 'Come in', text: count > 1 ? `${count} people, ${after.ticket}` : after.ticket, person: after, undo: count }
     })
 
   const undo = (person: GatePerson, count: number) =>
-    attempt(async () => {
-      const after = await api<GatePerson>(`/gate/${token}/undo`, 'POST', { id: person.id, count })
+    attempt('undo', { id: person.id, count }, async (send) => {
+      const after = await send<GatePerson>()
       setPeople((list) => list?.map((one) => (one.id === after.id ? after : one)) ?? null)
       last.current = { code: '', at: 0 }
       return null
@@ -152,7 +158,7 @@ export function Gate() {
         )}
       </div>
       <section className="gate-search">
-        <label htmlFor="search">No QR code? Search by name, last digits of the phone, or code</label>
+        <label htmlFor="search">No QR code? Search by name, last 4 digits of the phone, or code</label>
         <input id="search" type="search" autoComplete="off" value={query} onChange={(e) => setQuery(e.target.value)} />
         {people && (
           <ul>

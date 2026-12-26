@@ -7,10 +7,10 @@ import type { Statement } from '../../../shared/engine/statement.ts'
 import type { OperatorPurchase, OperatorReport } from '../../../shared/types.ts'
 import { api } from '../api.ts'
 import { Results, StatementInput } from '../check.tsx'
-import { Chip, ErrorText, Loading, Problem, Shell, useAction, useLoad, useTitle } from '../ui.tsx'
+import { Chip, ErrorText, Loading, Problem, Shell, SureButton, useAction, useLoad, useTitle } from '../ui.tsx'
 
 export function Operator() {
-  const { data, error, reload } = useLoad<{ purchases: OperatorPurchase[]; reports: OperatorReport[] }>('/operator')
+  const { data, error, reload } = useLoad<{ purchases: OperatorPurchase[]; reports: OperatorReport[]; address: string }>('/operator')
   const [statement, setStatement] = useState<Statement | null>(null)
   const { busy, error: failed, run } = useAction()
   const today = indiaDay()
@@ -27,6 +27,7 @@ export function Operator() {
   if (error && !data) return <Shell><Problem error={error} retry={reload} /></Shell>
   if (!data) return <Shell><Loading /></Shell>
   const decide = (ids: string[], state: 'verified' | 'rejected') => run(async () => (await api('/operator/purchases', 'POST', { ids: ids.map(Number), state }), await reload()))
+  const block = (what: string, blocked: boolean) => run(async () => (await api(`/operator/${what}/block`, 'POST', { blocked }), await reload()))
   const open = data.purchases.filter((p) => p.state === 'claimed')
 
   return (
@@ -42,7 +43,7 @@ export function Operator() {
             outcome={outcome}
             statement={statement!}
             prices={[]}
-            groupAction={(verdict, list) => verdict === 'paid' && <button type="button" className="button primary" disabled={busy} onClick={() => decide(list.map(({ claim }) => claim.id), 'verified')}>Verify {list.length}</button>}
+            groupAction={(verdict, list) => verdict === 'paid' && !statement!.unsure && <button type="button" className="button primary" disabled={busy} onClick={() => decide(list.map(({ claim }) => claim.id), 'verified')}>Verify {list.length}</button>}
           />
         )}
         <ul className="rows">
@@ -70,18 +71,23 @@ export function Operator() {
         <ul className="rows">
           {data.reports.map((r) => (
             <li key={r.id}>
-              <div className="who"><strong>{r.title}</strong>{r.blocked && <Chip tone="bad">Taken down</Chip>}</div>
+              <div className="who"><strong>{r.title}</strong>{!r.eventId ? <Chip tone="plain">Event deleted</Chip> : r.blocked && <Chip tone="bad">Taken down</Chip>}{r.accountBlocked && <Chip tone="bad">Organiser blocked</Chip>}</div>
               <p>{r.reason}{r.contact && ` (${r.contact})`}</p>
               <p className="quiet">{r.organiser}, {r.email}, {longDateTime(r.createdAt)}</p>
               <div className="acts">
-                <a className="button small" href={`/e/${r.slug}`} target="_blank" rel="noreferrer">Open</a>
-                <button type="button" className="button small" disabled={busy} onClick={() => run(async () => (await api(`/operator/events/${r.eventId}/block`, 'POST', { blocked: !r.blocked }), await reload()))}>{r.blocked ? 'Put back online' : 'Take down'}</button>
+                {r.eventId && <a className="button small" href={`/e/${r.slug}`} target="_blank" rel="noreferrer">Open</a>}
+                {r.eventId && !r.accountBlocked && <button type="button" className="button small" disabled={busy} onClick={() => block(`events/${r.eventId}`, !r.blocked)}>{r.blocked ? 'Put back online' : 'Take down'}</button>}
+                {r.accountBlocked ? <button type="button" className="button small" disabled={busy} onClick={() => block(`reports/${r.id}`, false)}>Unblock the organiser</button> : <SureButton className="button small" busy={busy} sure="Yes, take down all their events" onClick={() => block(`reports/${r.id}`, true)}>Block the organiser</SureButton>}
                 <button type="button" className="button small" disabled={busy} onClick={() => run(async () => (await api(`/operator/reports/${r.id}/close`, 'POST'), await reload()))}>Done</button>
               </div>
             </li>
           ))}
         </ul>
         {!data.reports.length && <p className="quiet">Nothing reported.</p>}
+      </section>
+      <section className="step">
+        <h2>Server</h2>
+        <p>The server sees you at {data.address}. If that is not the public address of your own connection, change TRUST_PROXY. Otherwise all visitors share the same limits.</p>
       </section>
     </Shell>
   )

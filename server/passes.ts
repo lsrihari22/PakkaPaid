@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { cleanRef } from '../shared/engine/refs.ts'
 import type { OperatorPurchase, OperatorReport, PassInfo } from '../shared/types.ts'
 import type { Config } from './config.ts'
-import { many, one, transaction, type Db, type Queryable } from './db.ts'
+import { many, one, transaction, type Db, type Queryable, type Tx } from './db.ts'
 import { ownedEvent } from './events.ts'
 import { HttpError, notFound } from './http.ts'
 
@@ -76,7 +76,7 @@ export async function listReports(db: Queryable): Promise<OperatorReport[]> {
   }>(
     db,
     `select r.*, e.slug, e.blocked_at is not null as blocked, u.blocked_at is not null as account_blocked
-     from reports r left join events e on e.id = r.event_id left join users u on u.id = e.user_id where r.closed_at is null order by r.id desc limit 500`,
+     from reports r left join events e on e.id = r.event_id left join users u on u.email = r.organiser_email where r.closed_at is null order by r.id desc limit 500`,
   )
   return rows.map((r) => ({
     id: r.id, eventId: r.event_id, title: r.event_title, slug: r.slug, organiser: r.organiser, email: r.organiser_email, reason: r.reason, contact: r.contact,
@@ -84,24 +84,31 @@ export async function listReports(db: Queryable): Promise<OperatorReport[]> {
   }))
 }
 
-export const blockBody = z.object({ blocked: z.boolean(), account: z.boolean().default(false) })
+export const blockBody = z.object({ blocked: z.boolean() })
 
-export async function setBlocked(db: Db, eventId: number, { blocked, account }: z.infer<typeof blockBody>) {
+const stopMail = (tx: Tx, eventIds: number[]) =>
+  tx.query(
+    `update emails m set status = 'failed', body_text = '', body_html = '', qr = null from registrations r where r.id = m.registration_id and r.event_id = any($1) and m.status = 'queued'`,
+    [eventIds],
+  )
+
+export async function blockEvent(db: Db, eventId: number, blocked: boolean) {
   await transaction(db, async (tx) => {
-    const event = await one<{ user_id: number }>(tx, 'select user_id from events where id = $1', [eventId])
-    if (!event) throw notFound('This event')
-    if (account) await tx.query('update users set blocked_at = case when $2 then now() end where id = $1', [event.user_id, blocked])
-    const events = await many<{ id: number }>(
-      tx,
-      `update events set blocked_at = case when $2 then coalesce(blocked_at, now()) end where ${account ? 'user_id' : 'id'} = $1 returning id`,
-      [account ? event.user_id : eventId, blocked],
-    )
-    if (blocked) {
-      await tx.query(
-        `update emails m set status = 'failed', body_text = '', body_html = '', qr = null from registrations r where r.id = m.registration_id and r.event_id = any($1) and m.status = 'queued'`,
-        [events.map(({ id }) => id)],
-      )
-    }
+    const { rowCount } = await tx.query('update events set blocked_at = case when $2 then coalesce(blocked_at, now()) end where id = $1', [eventId, blocked])
+    if (!rowCount) throw notFound('This event')
+    if (blocked) await stopMail(tx, [eventId])
+  })
+}
+
+export async function blockOrganiser(db: Db, reportId: number, blocked: boolean) {
+  await transaction(db, async (tx) => {
+    const user = await one<{ id: number }>(tx, 'select u.id from users u join reports r on r.organiser_email = u.email where r.id = $1 for no key update of u', [reportId])
+    if (!user) throw new HttpError(404, 'This account does not exist any more.')
+    const events = blocked
+      ? await many<{ id: number }>(tx, 'update events set blocked_at = now() where user_id = $1 and blocked_at is null returning id', [user.id])
+      : await many<{ id: number }>(tx, 'update events e set blocked_at = null from users u where u.id = $1 and e.user_id = u.id and e.blocked_at = u.blocked_at returning e.id', [user.id])
+    await tx.query('update users set blocked_at = case when $2 then coalesce(blocked_at, now()) end where id = $1', [user.id, blocked])
+    if (blocked) await stopMail(tx, events.map(({ id }) => id))
   })
 }
 

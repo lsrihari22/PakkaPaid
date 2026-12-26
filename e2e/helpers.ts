@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import AxeBuilder from '@axe-core/playwright'
 import { devices, expect, type Browser, type Page } from '@playwright/test'
+import pg from 'pg'
 import { encode } from 'uqr'
 import { indiaDay } from '../shared/dates.ts'
 import { addDays } from '../shared/engine/dates.ts'
@@ -57,6 +58,34 @@ export async function createEvent(page: Page, title: string) {
   const id = page.url().split('/').pop()!
   const event = (await (await page.request.get(`/api/my/events/${id}`)).json()) as OwnEvent
   return event
+}
+
+export async function quickEvent(page: Page, change: object = {}) {
+  const post = async <T>(path: string, data: object, method = 'POST') => {
+    const res = await page.request.fetch(`/api${path}`, { method, data })
+    expect(res.ok(), `${path}: ${await res.text()}`).toBe(true)
+    return (await res.json()) as T
+  }
+  await post('/auth/signup', { email: `quick-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`, password: 'correct horse battery', name: 'Dance Club' })
+  return anotherEvent(page, change)
+}
+
+export async function anotherEvent(page: Page, change: object = {}) {
+  const draft = {
+    title: 'Dance night', description: '', venue: 'Main hall', startsAt: `${addDays(today, 9)}T19:00:00+05:30`, closesAt: null, payeeName: 'Asha Rao', upiId: 'asha.rao@okbank', upiIsBusiness: false,
+    contact: '9876543210', tickets: [{ name: 'Entry', pricePaise: 30_000, seats: null }], questions: [], ...change,
+  }
+  const { id } = (await (await page.request.post('/api/my/events', { data: draft })).json()) as { id: number }
+  return (await (await page.request.post(`/api/my/events/${id}/status`, { data: { status: 'live' } })).json()) as OwnEvent
+}
+
+export async function sql(page: Page, text: string, values: unknown[]) {
+  const url = new URL(process.env.TEST_DATABASE_URL ?? 'postgres://pakkapaid:pakkapaid@127.0.0.1:5546/postgres')
+  url.pathname = `/pakkapaid_demo_${new URL(page.url()).port}`
+  const client = new pg.Client({ connectionString: url.toString() })
+  await client.connect()
+  await client.query(text, values)
+  await client.end()
 }
 
 export async function phone(browser: Browser, link: string) {

@@ -86,7 +86,8 @@ export function explain(claim: Claim & { typed?: string }, result: Result, state
     case 'unread':
       return `The number ${number(claim)} is in your file, but the line could not be read. Look it up yourself.`
     case 'outside': {
-      const part = rows.length ? `${arrival(rows)}, but the price is ${rupees(result.due)}. ` : ''
+      const also = [...others, ...result.usedIn]
+      const part = also.length ? `One of the numbers was also given for ${list(also)}. ` : rows.length ? `${arrival(rows)}, but the price is ${rupees(result.due)}. ` : ''
       const which = rows.length ? 'The other payment' : 'This payment'
       if (result.outside === 'account') return `${part}${which} looks like it went to ${result.account}, the UPI ID you used before. Add the statement of that account.`
       if (result.outside === 'gap') return `${part}Your statements do not fully cover ${shortDate(result.day!)}, the day of ${rows.length ? 'the other' : 'this'} payment.`

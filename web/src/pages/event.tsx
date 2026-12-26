@@ -61,8 +61,11 @@ function Register({ event, reload }: { event: PublicEvent; reload: () => Promise
   const [person, setPerson] = useState({ name: '', email: '', phone: '' })
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const ticket = event.tickets.find((one) => one.id === ticketId)
-  if (!ticket) return <div className="notice"><p><strong>Sold out.</strong> Seats of people who do not pay become free again, so check back later.</p></div>
-  const most = Math.min(10, ticket.left ?? 10)
+  if (!ticket || !open.length) {
+    return <div className="notice"><p><strong>Sold out.</strong>{event.tickets.some((one) => one.pricePaise) && ' Seats of people who do not pay become free again, so check back later.'}</p></div>
+  }
+  const gone = ticket.left === 0
+  const most = Math.max(1, Math.min(10, ticket.left ?? 10))
   const count = Math.min(quantity, most)
   const total = ticket.pricePaise * count
   const set = (name: keyof typeof person) => (e: { target: { value: string } }) => setPerson({ ...person, [name]: e.target.value })
@@ -122,8 +125,9 @@ function Register({ event, reload }: { event: PublicEvent; reload: () => Promise
         )
       })}
       {!['phone', 'email'].includes(field) && <ErrorText>{error}</ErrorText>}
-      <button className="button primary block" disabled={busy || event.preview}>{busy ? 'One moment…' : total ? `Register, then pay ${rupees(total)}` : 'Get my free ticket'}</button>
-      {total > 0 && <p className="quiet">You pay the organiser directly by UPI on the next page.</p>}
+      <button className="button primary block" disabled={busy || event.preview || gone}>{busy ? 'One moment…' : gone ? `${ticket.name} is sold out` : total ? `Register, then pay ${rupees(total)}` : 'Get my free ticket'}</button>
+      {gone && <p className="quiet">Choose another ticket above. What you typed stays.</p>}
+      {total > 0 && !gone && <p className="quiet">You pay the organiser directly by UPI on the next page.</p>}
     </form>
   )
 }

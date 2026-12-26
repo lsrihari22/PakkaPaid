@@ -39,6 +39,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
   const secure = config.baseUrl.startsWith('https:')
   const cookieName = secure ? '__Host-session' : 'session'
   const limit = (max: number, minutes: number, key?: (req: Request) => string) => rateLimit(limits, max, minutes, key)
+  const askOperator = config.operator.email ? ` Write to ${config.operator.email}.` : ''
   const emailOf = (req: Request) => String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254)
 
   const app = express()
@@ -204,6 +205,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
   api.delete('/auth/account', requireUser, limit(10, 60), async (req, res) => {
     const body = z.object({ password: z.string().max(200) }).parse(req.body)
     const user = userOf(res)
+    if (user.blocked_at) throw new HttpError(403, `This account is blocked.${askOperator} We will delete it for you.`)
     if (!(await auth.checkPassword(body.password, user.password_hash))) throw new HttpError(403, 'That password is not right.')
     await transaction(db, async (tx) => {
       await tx.query('select 1 from users where id = $1 for update', [user.id])
@@ -267,7 +269,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
   })
 
   const notBlocked = (user: auth.User) => {
-    if (user.blocked_at) throw new HttpError(403, `This account cannot publish events.${config.operator.email ? ` Write to ${config.operator.email}.` : ''}`)
+    if (user.blocked_at) throw new HttpError(403, `This account cannot publish events.${askOperator}`)
   }
 
   my.post('/events', limit(60, 60), async (req, res) => {
@@ -409,7 +411,11 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.json({ ok: true })
   })
   operator.post('/events/:id/block', async (req, res) => {
-    await passes.setBlocked(db, idOf(req), passes.blockBody.parse(req.body))
+    await passes.blockEvent(db, idOf(req), passes.blockBody.parse(req.body).blocked)
+    res.json({ ok: true })
+  })
+  operator.post('/reports/:id/block', async (req, res) => {
+    await passes.blockOrganiser(db, idOf(req), passes.blockBody.parse(req.body).blocked)
     res.json({ ok: true })
   })
   operator.post('/reports/:id/close', async (req, res) => {

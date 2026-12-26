@@ -31,6 +31,7 @@ export interface Result {
   verdict: Verdict
   due: number
   paid: number
+  left: number
   rows: number[]
   extra: number
   sharedWith: string[]
@@ -181,10 +182,11 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
 
   const results = new Map<string, Result>()
   const blank = (claim: Claim): Result => ({
-    id: claim.id, verdict: 'missing', due: claim.due, paid: 0, rows: [], extra: 0, sharedWith: [], usedIn: [], owner: null,
+    id: claim.id, verdict: 'missing', due: claim.due, paid: 0, left: 0, rows: [], extra: 0, sharedWith: [], usedIn: [], owner: null,
     otherName: false, early: null, suggestion: null, outside: null, day: null, account: null, reason: null,
   })
   const lost: Claim[] = []
+  const elsewhenOf = (claim: Claim) => (claim.refs.some((ref) => !byRef.has(ref)) ? outsideOf(claim, statement, today, byRef) : null)
 
   for (const [group, members] of claimsByGroup) {
     const open = members.filter((claim) => !claim.settled)
@@ -214,6 +216,7 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
         ...blank(claim),
         rows: mine.map((row) => row.id),
         paid: Math.max(0, sumOf(mine) - returned),
+        left,
         sharedWith: members.filter((other) => other !== claim && sharers.has(other)).map((other) => other.id),
         usedIn: [...new Set(elsewhere.filter((use) => mine.some((row) => row.refs.includes(use.ref) || rowKey(row) === use.ref)).map((use) => use.where))],
       }
@@ -225,7 +228,7 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
         results.set(claim.id, unclear ? { ...paid, verdict: 'likely', suggestion: { row: unclear.id, why: 'side' } } : paid)
       }
     } else if (members.length === 1 && !spent) {
-      const elsewhen = outsideOf(open[0]!, statement, today, byRef)
+      const elsewhen = elsewhenOf(open[0]!)
       results.set(open[0]!.id, { ...base(open[0]!), verdict: elsewhen ? 'outside' : 'short', ...elsewhen })
     } else {
       const ownerOf = (row: Row) => {
@@ -237,8 +240,10 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
       for (const claim of open) {
         const mine = linked.get(claim.id)!.flatMap((row) => owners.get(row) ?? [])
         const own = credits.filter((row) => owners.get(row) === claim.id)
+        const owner = mine.includes(claim.id) ? claim.id : (mine[0] ?? null)
+        const elsewhen = owner === claim.id ? null : elsewhenOf(claim)
         const less = !spent && !returned && own.length > 0 && own.length === base(claim).rows.length && sumOf(own) < claim.due
-        results.set(claim.id, { ...base(claim), verdict: less ? 'short' : 'reused', owner: mine.includes(claim.id) ? claim.id : (mine[0] ?? null) })
+        results.set(claim.id, { ...base(claim), verdict: elsewhen ? 'outside' : less ? 'short' : 'reused', owner, ...elsewhen })
       }
     }
   }
@@ -264,7 +269,7 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
   }
   const byName: Claim[] = []
   for (const claim of undecided) {
-    const elsewhen = claim.refs.length ? outsideOf(claim, statement, today, byRef) : null
+    const elsewhen = elsewhenOf(claim)
     if (elsewhen) results.set(claim.id, { ...blank(claim), verdict: 'outside', ...elsewhen })
     else byName.push(claim)
   }

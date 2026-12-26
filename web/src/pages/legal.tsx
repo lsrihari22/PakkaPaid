@@ -29,8 +29,10 @@ export const Privacy = () => (
     <p>The organiser decides what is asked and why. To correct or delete your details, ask the organiser.</p>
     <h2>If you organise an event</h2>
     <p>We store your name, email and your events. Your password is stored only as a scrambled value that cannot be turned back.</p>
+    <p>Tickets and questions about payments are sent by email in your name. When people answer such an email, it goes to the email address of your account, so they can see that address.</p>
     <h2>Deleting</h2>
     <p>Registrations are deleted 180 days after the event. Organisers can delete an event or their whole account at any time, which deletes all registrations with it. If you bought an event pass, we keep its payment number, amount and date for our accounts.</p>
+    <p>If someone reports an event page, we keep the report with the title of the event and the organiser’s name and email, also after the event is deleted. It is deleted 180 days after we have dealt with it.</p>
     <h2>Cookies and tracking</h2>
     <p>There is one cookie, which keeps organisers logged in. There are no ads and no tracking. Your browser remembers the link to your own registrations, so you can find them again on the same device.</p>
   </Page>

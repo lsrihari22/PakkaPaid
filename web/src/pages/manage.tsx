@@ -4,10 +4,10 @@ import { longDateTime, shortDate, timeOf } from '../../../shared/dates.ts'
 import { toCsv } from '../../../shared/engine/csv.ts'
 import { rupees } from '../../../shared/engine/money.ts'
 import { groupDigits } from '../../../shared/engine/refs.ts'
-import type { OwnEvent, Problem as ProblemKind, Registration, RegistrationList, State } from '../../../shared/types.ts'
+import type { ConfirmResult, OwnEvent, Problem as ProblemKind, Registration, RegistrationList, State } from '../../../shared/types.ts'
 import { api, saveFile, whatsApp } from '../api.ts'
 import { Qr, saveQr } from '../qr.tsx'
-import { Chip, CopyButton, Dialog, ErrorText, Field, Loading, Problem, Shell, useAction, useLoad, useTitle } from '../ui.tsx'
+import { Chip, CopyButton, Dialog, ErrorText, Field, Loading, Problem, Shell, useAction, useApp, useLoad, useTitle } from '../ui.tsx'
 import { StatusChip, VerifyNotice } from './events.tsx'
 
 export const STATES: Record<State, { label: string; tone: 'good' | 'warn' | 'bad' | 'wait' | 'plain' }> = {
@@ -71,7 +71,7 @@ function Head({ event, setEvent, toCheck }: { event: OwnEvent; setEvent: (event:
       <p><Link to="/app">My events</Link></p>
       <div className="title-row">
         <h1>{event.title}</h1>
-        <StatusChip status={event.status} blocked={event.blocked} />
+        <StatusChip closed={event.closed} blocked={event.blocked} />
       </div>
       <p className="quiet">{longDateTime(event.startsAt)}{event.venue && `, ${event.venue}`}</p>
       {event.upiChangedAt && <p className="notice">The UPI ID was changed to {event.upiId} on {shortDate(event.upiChangedAt)}. If that was not you, change your password and correct it.</p>}
@@ -93,11 +93,11 @@ function Head({ event, setEvent, toCheck }: { event: OwnEvent; setEvent: (event:
           <button type="button" className="button" onClick={() => setDialog('more')}>More</button>
         </div>
       )}
-      <ErrorText>{error}</ErrorText>
+      {dialog !== 'more' && <ErrorText>{error}</ErrorText>}
       {event.lastCheck && <p className="quiet">Last checked {shortDate(event.lastCheck.at)}, {timeOf(event.lastCheck.at)}{event.lastCheck.coveredTo && `, with a statement up to ${shortDate(event.lastCheck.coveredTo)}`}.</p>}
       {dialog === 'share' && <Share event={event} onClose={() => setDialog('')} />}
       {dialog === 'gate' && <GateLink event={event} setEvent={setEvent} onClose={() => setDialog('')} />}
-      {dialog === 'more' && <More event={event} busy={busy} setStatus={setStatus} onClose={() => setDialog('')} />}
+      {dialog === 'more' && <More event={event} busy={busy} error={error} setStatus={setStatus} onClose={() => setDialog('')} />}
     </header>
   )
 }
@@ -142,18 +142,19 @@ function GateLink({ event, setEvent, onClose }: { event: OwnEvent; setEvent: (ev
   )
 }
 
-function More({ event, busy, setStatus, onClose }: { event: OwnEvent; busy: boolean; setStatus: (status: 'live' | 'closed') => Promise<unknown>; onClose: () => void }) {
+function More({ event, busy, error, setStatus, onClose }: { event: OwnEvent; busy: boolean; error: string; setStatus: (status: 'live' | 'closed') => Promise<boolean>; onClose: () => void }) {
   const navigate = useNavigate()
   const remove = useAction()
   const [name, setName] = useState('')
   return (
     <Dialog title="More" onClose={onClose}>
       <div className="stack">
-        {event.status === 'live' ? (
-          <button type="button" className="button" disabled={busy} onClick={() => setStatus('closed').then(onClose)}>Close registration</button>
+        {event.closed === null ? (
+          <button type="button" className="button" disabled={busy} onClick={() => setStatus('closed').then((ok) => ok && onClose())}>Close registration</button>
         ) : (
-          <button type="button" className="button" disabled={busy} onClick={() => setStatus('live').then(onClose)}>Open registration again</button>
+          <button type="button" className="button" disabled={busy} onClick={() => setStatus('live').then((ok) => ok && onClose())}>Open registration again</button>
         )}
+        <ErrorText>{error}</ErrorText>
         <p className="quiet">Registrations are deleted on {shortDate(event.deleteOn)} {event.deleteOn.slice(0, 4)}, 180 days after the event. Download the list before that if you need it.</p>
       </div>
       <details className="danger">
@@ -195,6 +196,7 @@ function People({ event, people, reload }: { event: OwnEvent; people: Registrati
   const collected = people.filter((r) => r.state === 'confirmed').reduce((sum, r) => sum + r.amountPaise, 0)
   const open = people.find((r) => r.id === openId)
   const full = event.tickets.filter((t) => !t.archived && t.seats !== null)
+  const undelivered = people.filter((r) => r.state === 'confirmed' && r.mail === 'failed').length
 
   const download = () => {
     const rows = people.map((r) => [
@@ -219,6 +221,7 @@ function People({ event, people, reload }: { event: OwnEvent; people: Registrati
         <span><strong>{rupees(collected)}</strong> confirmed</span>
         {full.map((t) => <span key={t.id} className={t.taken > t.seats! ? 'over' : ''}><strong>{t.taken}</strong> of {t.seats} seats taken, {t.name}</span>)}
       </p>
+      {undelivered > 0 && <p className="warning">{undelivered} {undelivered === 1 ? 'ticket' : 'tickets'} could not be delivered by email. Open the person, correct the address and send it again, or use WhatsApp.</p>}
       <div className="tabs" role="group" aria-label="Show">
         {TABS.filter((state) => state === 'all' || count(state) > 0).map((state) => (
           <button key={state} type="button" aria-pressed={tab === state} onClick={() => setTab(state)}>{state === 'all' ? 'All' : STATES[state].label} <span>{count(state)}</span></button>
@@ -235,7 +238,7 @@ function People({ event, people, reload }: { event: OwnEvent; people: Registrati
               <span className="p-name"><strong>{r.name}</strong><small>{r.phone}</small></span>
               <span className="p-ticket">{tickets.get(r.ticketId)?.name}{r.quantity > 1 && ` × ${r.quantity}`}<small>{r.amountPaise ? rupees(r.amountPaise) : 'Free'}</small></span>
               <span className="p-ref number">{r.refs.length ? groupDigits(r.refs.at(-1)!) : ''}{r.refs.length > 1 && <small>and {r.refs.length - 1} more</small>}</span>
-              <span className="p-state"><Chip tone={STATES[r.state].tone}>{r.problem ? PROBLEMS[r.problem] : STATES[r.state].label}</Chip>{r.entered > 0 && <small>{r.entered === r.quantity ? 'Inside' : `${r.entered} inside`}</small>}</span>
+              <span className="p-state"><Chip tone={STATES[r.state].tone}>{r.problem ? PROBLEMS[r.problem] : STATES[r.state].label}</Chip>{r.entered > 0 ? <small>{r.entered === r.quantity ? 'Inside' : `${r.entered} inside`}</small> : r.state === 'confirmed' && r.mail === 'failed' && <small>Email not delivered</small>}</span>
             </button>
           </li>
         ))}
@@ -247,12 +250,15 @@ function People({ event, people, reload }: { event: OwnEvent; people: Registrati
   )
 }
 
+const MAIL: Record<'queued' | 'sent' | 'failed', string> = { queued: 'Waiting to be sent', sent: 'Sent', failed: 'Not delivered. Check the address.' }
+
 const HISTORY: Record<string, string> = {
   registered: 'Registered', 'payment-given': 'Gave payment number', 'payment-removed': 'Removed payment number', confirmed: 'Confirmed', problem: 'Marked as a problem',
   cancel: 'Cancelled', restore: 'Restored', unconfirm: 'Confirmation undone',
 }
 
 function Person({ event, person, reload, onClose }: { event: OwnEvent; person: Registration; reload: () => Promise<void>; onClose: () => void }) {
+  const { info } = useApp()
   const { busy, error, run } = useAction()
   const history = useLoad<{ kind: string; detail: string; at: string }[]>(`/my/registrations/${person.id}/history`)
   const [editing, setEditing] = useState(false)
@@ -268,8 +274,14 @@ function Person({ event, person, reload, onClose }: { event: OwnEvent; person: R
   const change = (action: 'cancel' | 'restore' | 'unconfirm') => act(() => api(`/my/events/${event.id}/change`, 'POST', { action, ids: [person.id] }))
   const confirmByHand = () =>
     act(async () => {
-      const result = await api<{ confirmed: number[]; waiting: number }>(`/my/events/${event.id}/confirm`, 'POST', { how: 'manual', items: [{ id: person.id, refs: [], paidPaise: null, paidOn: null }] })
+      const result = await api<ConfirmResult>(`/my/events/${event.id}/confirm`, 'POST', { how: 'manual', items: [{ id: person.id, payments: [], paidPaise: null, paidOn: null }] })
       if (result.waiting) throw new Error('The free limit of this event is reached. Open “Check payments” to get a pass.')
+      if (result.full.length) throw new Error(`No seats are left for ${result.full[0]!.ticket}. Raise the number of seats under Edit first.`)
+    })
+  const sendTicket = () =>
+    act(async () => {
+      const { mailed } = await api<{ mailed: number }>(`/my/events/${event.id}/tickets`, 'POST', { ids: [person.id] })
+      if (!mailed) throw new Error('Not sent. This address, or your account, had too many emails today. Use WhatsApp, or try again tomorrow.')
     })
   const open = ['unpaid', 'checking', 'problem'].includes(person.state)
 
@@ -301,6 +313,7 @@ function Person({ event, person, reload, onClose }: { event: OwnEvent; person: R
           {person.payerName && <div><dt>Paid by</dt><dd>{person.payerName}</dd></div>}
           {person.confirmedHow === 'statement' && <div><dt>In the statement</dt><dd>{person.paidPaise !== null && rupees(person.paidPaise)}{person.paidOn && ` on ${shortDate(person.paidOn)}`}</dd></div>}
           {person.confirmedHow === 'manual' && <div><dt>Confirmed</dt><dd>By hand</dd></div>}
+          {person.state === 'confirmed' && person.mail && <div><dt>Ticket by email</dt><dd>{MAIL[person.mail]}</dd></div>}
           {event.questions.filter((q) => person.answers[q.id]).map((q) => <div key={q.id}><dt>{q.label}</dt><dd>{person.answers[q.id]}</dd></div>)}
         </dl>
       )}
@@ -308,6 +321,7 @@ function Person({ event, person, reload, onClose }: { event: OwnEvent; person: R
       <div className="actions">
         <a className="button" href={whatsApp(person.phone, reminder(event, person, person.state, person.problem))} target="_blank" rel="noreferrer">WhatsApp</a>
         <CopyButton className="button" text={pageLink(person.token)}>Copy their link</CopyButton>
+        {info.mail && person.state === 'confirmed' && person.mail !== 'queued' && !editing && <button type="button" className="button" disabled={busy} onClick={sendTicket}>{person.mail ? 'Send the ticket again' : 'Email the ticket'}</button>}
         {!editing && <button type="button" className="button" onClick={() => setEditing(true)}>Edit</button>}
       </div>
       <div className="actions">

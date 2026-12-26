@@ -79,6 +79,7 @@ function Form({ event }: { event: OwnEvent | null }) {
   const [draft, setDraft] = useState<Draft>(() => (event ? fromEvent(event) : blank()))
   const [poster, setPoster] = useState<string | null>(event?.poster ?? null)
   const picture = useRef<Blob | null>(null)
+  const key = useRef(newKey())
   const [password, setPassword] = useState('')
   const [askPassword, setAskPassword] = useState(false)
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((old) => ({ ...old, [key]: value }))
@@ -95,7 +96,7 @@ function Form({ event }: { event: OwnEvent | null }) {
     run(async () => {
       try {
         const body = toBody(draft, password)
-        const eventId = event ? event.id : (await api<{ id: number }>('/my/events', 'POST', body)).id
+        const eventId = event ? event.id : (await api<{ id: number }>('/my/events', 'POST', { ...body, key: key.current })).id
         if (event) await api(`/my/events/${eventId}`, 'PUT', body)
         let note = ''
         try {
