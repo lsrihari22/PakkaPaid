@@ -53,7 +53,7 @@ export function EventPage() {
 
 function Register({ event, reload }: { event: PublicEvent; reload: () => Promise<void> }) {
   const navigate = useNavigate()
-  const { busy, error, field, run } = useAction()
+  const { busy, error, field, setError, run } = useAction()
   const key = useRef(newKey())
   const open = event.tickets.filter((ticket) => ticket.left !== 0)
   const [ticketId, setTicketId] = useState(open[0]?.id ?? 0)
@@ -95,7 +95,7 @@ function Register({ event, reload }: { event: PublicEvent; reload: () => Promise
         <legend>Ticket</legend>
         {event.tickets.map((one) => (
           <label key={one.id} className={one.left === 0 ? 'choice off' : 'choice'}>
-            <input type="radio" name="ticket" checked={one.id === ticketId} disabled={one.left === 0} onChange={() => setTicketId(one.id)} />
+            <input type="radio" name="ticket" checked={one.id === ticketId} disabled={one.left === 0} onChange={() => (setTicketId(one.id), setError(''))} />
             <span>
               {one.name}
               {one.left === 0 ? <small>Sold out</small> : one.left !== null && one.left <= 20 && <small>{one.left} left</small>}

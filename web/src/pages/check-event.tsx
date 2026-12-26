@@ -172,7 +172,7 @@ export function CheckEvent() {
           <span>I added the statement of {before.upiId} too</span>
         </label>
       )}
-      <div ref={newsBox}>
+      <div ref={newsBox} className="news">
         <p className="live" role="status">{news.good}</p>
         {news.bad.map((text) => <p key={text} className="notice bad" role="alert">{text}</p>)}
       </div>
@@ -202,12 +202,13 @@ export function CheckEvent() {
             }
             if (!ASKABLE[verdict]) return null
             const rest = all.filter(({ claim, result }) => !asked(claim, verdict) && result.owner !== claim.id)
+            const [n, whom] = [rest.length, rest.length < all.length ? 'the other' : rest.length === 1 ? 'them' : 'all']
             const quiet = all.filter(({ claim }) => silent(claim, verdict))
             const owners = oneByOne || verdict !== 'reused' ? [] : all.filter((one) => one.result.owner === one.claim.id && !against(one))
             return (
               <div className="actions">
                 {owners.length > 1 && <button type="button" className="button" disabled={busy} onClick={() => confirm(owners)}>Confirm the {owners.length} whose name fits</button>}
-                {rest.length > 0 && <button type="button" className="button" disabled={busy} onClick={() => ask(verdict, rest)}>Ask {rest.length === 1 ? 'them' : `all ${rest.length}`} to fix it</button>}
+                {rest.length > 0 && <button type="button" className="button" disabled={busy} onClick={() => ask(verdict, rest)}>Ask {whom}{whom === 'them' ? '' : n === 1 ? ' one' : ` ${n}`} to fix it</button>}
                 {quiet.length > 0 && <SureButton busy={busy} sure={`Yes, cancel ${people(quiet.length)}`} onClick={() => cancel(quiet)}>Cancel {quiet.length} who did not answer</SureButton>}
               </div>
             )

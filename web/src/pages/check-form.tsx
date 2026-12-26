@@ -136,7 +136,7 @@ export function CheckForm() {
             <section className="band">
               <div>
                 <h2>Next time, skip the form</h2>
-                <p>With PakkaPaid people register and pay on one page, wrong numbers are caught while they type, and everyone who paid gets a QR ticket.</p>
+                <p>With PakkaPaid people register and pay on one page, numbers of the wrong kind are refused at once, and everyone who paid gets a QR ticket.</p>
               </div>
               <Link to="/signup" className="button primary">Create an event</Link>
             </section>

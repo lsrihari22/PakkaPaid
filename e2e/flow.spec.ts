@@ -128,7 +128,7 @@ test('typos, short payments and shared numbers are sorted out with the people', 
 
   const twice = page.getByRole('region', { name: 'Number used twice' })
   await expect(row(twice, 'Rohan Singh')).toContainText('The name fits this person')
-  await twice.getByRole('button', { name: 'Ask them to fix it' }).click()
+  await twice.getByRole('button', { name: 'Ask the other one to fix it' }).click()
   await expect(row(twice, 'Aman Verma')).toContainText('Already asked')
   await expect(row(twice, 'Rohan Singh')).not.toContainText('Already asked')
   await row(twice, 'Rohan Singh').getByRole('button', { name: 'Confirm this one' }).click()

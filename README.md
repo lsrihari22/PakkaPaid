@@ -20,12 +20,13 @@ The terminal prints the addresses, two logins and a made-up bank statement to dr
 ## What it does
 
 - **Registration page** with ticket types, seats and your own questions. People pay your UPI ID directly: no gateway, no commission.
-- **Numbers are checked while people type.** PhonePe's own `T…` ID or Google's own ID is explained, not accepted.
+- **Numbers of the wrong kind are refused at once.** PhonePe's own `T…` ID or Google's own ID is explained, not accepted.
 - **Drop in the statement** as PDF (also with a password), Excel or CSV. Everyone is sorted: paid, probably paid
   (a typo, with both numbers shown), same number twice, paid less, not in the statement, or newer statement needed.
 - **A second look where it matters.** A payment from an account with another name, or from long before the person registered, is
   listed first instead of being confirmed with the rest.
-- **QR tickets** appear on each person's page, and by email if a mail server is set.
+- **QR tickets** appear on each person's page, and by email if a mail server is set. Free tickets are not mailed by themselves,
+  because anyone could type a stranger's address. The organiser can send them.
 - **Gate scanner** in any phone browser, from a link. Each ticket works once, also with several gates.
 - **Free checker** at `/check` for people who already use a Google Form. No account.
 
@@ -43,7 +44,10 @@ fails if the file, its password or anyone else's payment is sent.
   and Paytm. Real files can differ. When lines cannot be read, the page says how many instead of guessing.
 - Payments are confirmed when you add a statement, not live.
 - The gate needs internet.
-- The same payment used with two different organisers is not noticed.
+- One payment used in two events of the same organiser is noticed. With two different organisers it is not.
+- A registration keeps its seat for one hour without a payment number, and one phone number or email can hold five. Someone with
+  many phone numbers can still block seats for a while.
+- Each organiser can send 1,000 emails a day. The rest find their ticket on their page.
 
 ## Run it for real
 

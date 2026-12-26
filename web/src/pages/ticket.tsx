@@ -95,7 +95,7 @@ function Payment({ page, token, setPage }: { page: TicketPage; token: string; se
     <>
       <header className="page-head">
         <p className="quiet">{event.title}</p>
-        <h1>{checking ? 'Your payment is being checked' : page.state === 'problem' ? 'Your payment needs a look' : `Pay ${rupees(page.amountPaise)}`}</h1>
+        <h1>{checking ? 'Your payment is being checked' : page.state === 'problem' ? 'Your payment needs a look' : page.soldOut ? 'All seats are taken' : `Pay ${rupees(page.amountPaise)}`}</h1>
         <p>{page.name}, {page.ticket}{page.quantity > 1 && ` for ${page.quantity} people`}</p>
       </header>
       {checking && !page.soldOut && (
@@ -150,7 +150,7 @@ function PaymentNumber({ page, token, setPage }: { page: TicketPage; token: stri
 
   return (
     <section className="card">
-      <h2>{page.refs.length ? 'Payment numbers you gave' : '2. Enter the payment number'}</h2>
+      <h2>{page.refs.length ? 'Payment numbers you gave' : page.soldOut ? 'Already paid?' : '2. Enter the payment number'}</h2>
       {page.refs.length > 0 && (
         <ul className="refs">
           {page.refs.map((one) => (

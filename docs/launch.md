@@ -36,8 +36,13 @@ Not tested. The steps follow how the app is built.
    - Start: `pnpm start`
    - Health check: `/healthz`
    - Node version: Render reads `engines` in `package.json`, which allows only Node 22, the version this was tested with
-3. Settings: `DATABASE_URL`, `TRUST_PROXY=1`, and `BASE_URL` if you use your own domain.
+3. Settings: `DATABASE_URL`, `TRUST_PROXY=3`, and `BASE_URL` if you use your own domain.
 4. Sign up on the site, then run `pnpm operator add you@example.com` with the same `DATABASE_URL`.
+5. Open `/operator` and look under "Server". It must show the public address of your own connection. If it shows another one,
+   change `TRUST_PROXY` by one and look again. With a wrong value all visitors share the same limits, and a busy event is
+   stopped with "Too many tries". The 3 comes from another app on Render, where it was measured, not from this one.
+
+The health check does not touch the database, so a short database break does not restart the app.
 
 Free hosting falls asleep, and the first visitor waits. On an event day the gate must be fast, so use a paid plan for that day.
 
@@ -47,7 +52,10 @@ Free hosting falls asleep, and the first visitor waits. On an event day the gate
 
 Without email the app works, but organisers must send links themselves. Set `SMTP_URL` and `MAIL_FROM` from a mail provider, on
 a domain you own, with the SPF and DKIM records they give you. Set `MAIL_DAILY_LIMIT` to the limit of your plan. The rest is
-sent the next day.
+sent the next day, and a tenth of the limit is kept for account emails such as password resets.
+
+[Free web services on Render cannot reach mail servers](https://render.com/docs/free) on ports 25, 465 and 587. Use a paid
+service, or a mail provider that also offers another port, such as 2525.
 
 ## 5. Sell passes
 
@@ -63,4 +71,4 @@ back, and that organiser's next pass waits for your check.
 | Name | PakkaPaid. Not checked for trademarks or a free domain |
 | Terms and privacy | Drafts in simple words. Have them checked before you take money |
 | Taxes | GST and income tax rules are not covered here |
-| Reports of fake events | You must answer them on `/operator`. Someone could use a page to collect money for an event that does not exist |
+| Reports of fake events | You must answer them on `/operator`, where you can take down a page or block an organiser. Someone could use a page to collect money for an event that does not exist |

@@ -14,8 +14,7 @@ export default defineConfig({
   webServer: {
     command: 'npx tsx scripts/demo.ts',
     env: { PORT: String(port) },
-    url: `http://localhost:${port}/healthz`,
-    reuseExistingServer: false,
+    wait: { stdout: /Press Ctrl\+C to stop/ },
     timeout: 60_000,
   },
 })
