@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.pgdata/
+.env
+*.log
+test-results/
+playwright-report/
+.scratch/
