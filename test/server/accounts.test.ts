@@ -1,5 +1,6 @@
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { loadConfig } from '../../server/config.ts'
 import type { Db } from '../../server/db.ts'
 import { createTestDb, liveEvent, newRef, organiser, setup } from './helpers.ts'
 
@@ -113,6 +114,17 @@ describe('accounts', () => {
     expect(statuses).toEqual([200, 200, 200, 200, 200, 429, 429])
     await sender.settled()
     expect(sent.filter((mail) => mail.text.includes('/reset/')).length).toBeLessThanOrEqual(5)
+  })
+
+  test('asking for a lost page is limited for each event and address', async () => {
+    const { app } = setup(db, { limits: true, env: { TRUST_PROXY: '1' } })
+    let calls = 0
+    const ask = async (slug: string) => (await request(app).post(`/api/events/${slug}/find`).set('X-Forwarded-For', `203.0.113.${calls++}`).send({ email: 'lost@example.com' })).status
+    expect([await ask('one'), await ask('one'), await ask('one'), await ask('one'), await ask('two')]).toEqual([200, 200, 200, 429, 200])
+  })
+
+  test('a wrong UPI ID for passes stops the start', () => {
+    expect(() => loadConfig({ OPERATOR_UPI_ID: 'asha' })).toThrow('OPERATOR_UPI_ID is not a UPI ID')
   })
 
   test('the health check answers while the database is away', async () => {

@@ -68,12 +68,16 @@ describe('events', () => {
     await request(app).get(`/api/my/events/${event.id}`).expect(401)
   })
 
-  test('changing the UPI ID after people registered needs the password, and is reported by email', async () => {
+  test('changing the UPI ID of a published event needs the password, and is reported by email', async () => {
     const { app, sender, sent } = setup(db)
     const { agent, email } = await organiser(app, db)
     const event = await liveEvent(agent)
     const change = eventDraft({ upiId: 'thief@okbank', tickets: event.tickets.map(({ id, name, pricePaise, seats }) => ({ id, name, pricePaise, seats })) })
-    await agent.put(`/api/my/events/${event.id}`).send({ ...change, upiId: 'asha.new@okbank' }).expect(200)
+    const draft = (await agent.post('/api/my/events').send(eventDraft({ upiId: 'typo@okbank' })).expect(201)).body
+    await agent.put(`/api/my/events/${draft.id}`).send(eventDraft()).expect(200)
+    const corrected = { ...change, upiId: 'asha.new@okbank' }
+    await agent.put(`/api/my/events/${event.id}`).send(corrected).expect(403)
+    expect((await agent.put(`/api/my/events/${event.id}`).send({ ...corrected, password: 'long enough password' }).expect(200)).body.earlierUpi).toEqual([])
     await registered(app, event)
     const refused = await agent.put(`/api/my/events/${event.id}`).send(change).expect(403)
     expect(refused.body.needPassword).toBe(true)

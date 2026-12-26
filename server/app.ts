@@ -93,7 +93,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
 
   const requireUser = async (req: Request, res: Response, next: NextFunction) => {
     const user = await currentUser(req)
-    if (!user) throw new HttpError(401, 'Please log in')
+    if (!user) throw new HttpError(401, 'You are not logged in any more.')
     res.locals.user = user
     next()
   }
@@ -234,7 +234,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.status(201).json({ token })
   })
 
-  api.post('/events/:slug/find', limit(200, 60), limit(3, 60, emailOf), async (req, res) => {
+  api.post('/events/:slug/find', limit(200, 60), limit(3, 60, (req) => `${param(req, 'slug').slice(0, 60)}|${emailOf(req)}`), async (req, res) => {
     const body = z.object({ email: registrations.email }).parse(req.body)
     if (!mailer.configured) throw new HttpError(409, 'This server cannot send email. Ask the organiser for your link.')
     await registrations.sendLinks(db, config, param(req, 'slug'), body.email)

@@ -107,6 +107,20 @@ describe('seats', () => {
     expect(pages.filter((page) => !page.soldOut)).toHaveLength(3)
   })
 
+  test('whoever did not pay within the hour is told not to, once registration is closed', async () => {
+    const { app } = setup(db)
+    const { agent } = await organiser(app, db)
+    const event = await liveEvent(agent)
+    const [slow, claimed] = [await registered(app, event), await registered(app, event, {}, newRef())]
+    await agent.post(`/api/my/events/${event.id}/status`).send({ status: 'closed' }).expect(200)
+    expect((await pageOf(app, slow)).closed).toBe(false)
+    await db.query(`update registrations set created_at = now() - interval '61 minutes' where event_id = $1`, [event.id])
+    expect(await pageOf(app, slow)).toMatchObject({ state: 'unpaid', soldOut: false, closed: true })
+    expect((await pageOf(app, claimed)).closed).toBe(false)
+    await request(app).post(`/api/registrations/${slow}/payments`).send({ ref: newRef() }).expect(200)
+    expect(await pageOf(app, slow)).toMatchObject({ state: 'checking', closed: false })
+  })
+
   test('the page says how long a seat is kept', async () => {
     const { app } = setup(db)
     const { agent } = await organiser(app, db)

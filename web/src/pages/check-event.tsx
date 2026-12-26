@@ -24,6 +24,9 @@ const toClaim = (person: Registration, earlier: EventClaim['earlier']): EventCla
 
 const people = (n: number) => (n === 1 ? '1 person' : `${n} people`)
 
+const MOST = 1000
+const inParts = <T,>(all: T[]) => Array.from({ length: Math.ceil(all.length / MOST) }, (_, i) => all.slice(i * MOST, (i + 1) * MOST))
+
 const someNames = (names: string[]) => (names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', '))
 
 type Picked = { claim: EventClaim; result: Result }
@@ -112,11 +115,22 @@ export function CheckEvent() {
 
   const send = (body: { how: 'statement' | 'manual'; force: boolean; items: ConfirmItem[] }) =>
     run(async () => {
-      const result = await api<ConfirmResult>(`/my/events/${id}/confirm`, 'POST', body)
-      setNews(newsOf(result, new Map(claims.map((claim) => [claim.person.id, claim.name])), info.mail))
-      setWaiting(result.waiting)
-      setRefused((old) => [...old, ...result.taken.map((one) => one.id)])
-      await Promise.all([list.reload(), event.reload()])
+      const all: ConfirmResult = { confirmed: [], waiting: 0, taken: [], full: [], mailed: 0 }
+      try {
+        for (const items of inParts(body.items)) {
+          const part = await api<ConfirmResult>(`/my/events/${id}/confirm`, 'POST', { ...body, items })
+          all.confirmed.push(...part.confirmed)
+          all.taken.push(...part.taken)
+          all.full.push(...part.full)
+          all.waiting += part.waiting
+          all.mailed += part.mailed
+        }
+      } finally {
+        setNews(newsOf(all, new Map(claims.map((claim) => [claim.person.id, claim.name])), info.mail))
+        setWaiting(all.waiting)
+        setRefused((old) => [...old, ...all.taken.map((one) => one.id)])
+        await Promise.all([list.reload(), event.reload()])
+      }
     })
   const confirm = (picked: Picked[], force = false) => send({ how: 'statement', force, items: picked.map(({ claim, result }) => toItem(claim, result)) })
   const confirmUnread = (claim: EventClaim) => send({ how: 'manual', force: false, items: [{ id: claim.person.id, payments: [], paidPaise: null, paidOn: null }] })
@@ -124,10 +138,14 @@ export function CheckEvent() {
   const ask = (verdict: Verdict, picked: Picked[]) =>
     run(async () => {
       const problem = ASKABLE[verdict]!
-      const { changed, mailed } = await api<{ changed: number[]; mailed: number }>(`/my/events/${id}/problems`, 'POST', {
-        items: picked.map(({ claim, result }) => ({ id: claim.person.id, problem, paidPaise: verdict === 'short' ? result.paid : null })),
-      })
-      const n = changed.length
+      let [n, mailed] = [0, 0]
+      for (const part of inParts(picked)) {
+        const answer = await api<{ changed: number[]; mailed: number }>(`/my/events/${id}/problems`, 'POST', {
+          items: part.map(({ claim, result }) => ({ id: claim.person.id, problem, paidPaise: verdict === 'short' ? result.paid : null })),
+        })
+        n += answer.changed.length
+        mailed += answer.mailed
+      }
       const how = !mailed ? '. You can also send them a WhatsApp message' : mailed === n ? `, and ${n === 1 ? 'gets' : 'get'} an email` : `. ${mailed} of them get an email`
       setNews({ good: `${n} ${n === 1 ? 'person sees' : 'people see'} on their page what to correct${how}.`, bad: [] })
       await list.reload()
@@ -135,8 +153,9 @@ export function CheckEvent() {
 
   const cancel = (picked: Picked[]) =>
     run(async () => {
-      const { changed } = await api<{ changed: number[] }>(`/my/events/${id}/change`, 'POST', { action: 'cancel', ids: picked.map(({ claim }) => claim.person.id) })
-      setNews({ good: `${people(changed.length)} cancelled. You can restore them on the event page.`, bad: [] })
+      let n = 0
+      for (const part of inParts(picked)) n += (await api<{ changed: number[] }>(`/my/events/${id}/change`, 'POST', { action: 'cancel', ids: part.map(({ claim }) => claim.person.id) })).changed.length
+      setNews({ good: `${people(n)} cancelled. You can restore them on the event page.`, bad: [] })
       await Promise.all([list.reload(), event.reload()])
     })
 

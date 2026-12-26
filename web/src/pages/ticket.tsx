@@ -90,12 +90,13 @@ function Payment({ page, token, setPage }: { page: TicketPage; token: string; se
     )
   }
   const checking = page.state === 'checking'
+  const late = page.soldOut || page.closed
   const ask = event.contact ? `: ${event.contact}` : ''
   return (
     <>
       <header className="page-head">
         <p className="quiet">{event.title}</p>
-        <h1>{checking ? 'Your payment is being checked' : page.state === 'problem' ? 'Your payment needs a look' : page.soldOut ? 'All seats are taken' : `Pay ${rupees(page.amountPaise)}`}</h1>
+        <h1>{checking ? 'Your payment is being checked' : page.state === 'problem' ? 'Your payment needs a look' : page.soldOut ? 'All seats are taken' : page.closed ? 'Registration is closed' : `Pay ${rupees(page.amountPaise)}`}</h1>
         <p>{page.name}, {page.ticket}{page.quantity > 1 && ` for ${page.quantity} people`}</p>
       </header>
       {checking && !page.soldOut && (
@@ -104,10 +105,10 @@ function Payment({ page, token, setPage }: { page: TicketPage; token: string; se
         </p>
       )}
       {page.state === 'problem' && <p className="notice bad" role="alert">{WHAT_TO_DO[page.problem!](page)}</p>}
-      {page.soldOut ? (
+      {late ? (
         <p className="notice bad" role="alert">
           {page.state === 'unpaid' ? (
-            <><strong>Do not pay now.</strong> You did not finish within an hour, and the last seats went to other people. If you already paid, enter the number below and contact the organiser{ask}.</>
+            <><strong>Do not pay now.</strong> You did not finish within an hour, and {page.soldOut ? 'the last seats went to other people' : 'registration has closed since'}. If you already paid, enter the number below and contact the organiser{ask}.</>
           ) : (
             <><strong>All seats are taken.</strong> {checking ? 'Your payment number came after your hour was over, so your seat went to someone else.' : 'Your seat went to someone else in the meantime. Do not pay again.'} Contact the organiser for a seat or your money back{ask}.</>
           )}
@@ -150,7 +151,7 @@ function PaymentNumber({ page, token, setPage }: { page: TicketPage; token: stri
 
   return (
     <section className="card">
-      <h2>{page.refs.length ? 'Payment numbers you gave' : page.soldOut ? 'Already paid?' : '2. Enter the payment number'}</h2>
+      <h2>{page.refs.length ? 'Payment numbers you gave' : page.soldOut || page.closed ? 'Already paid?' : '2. Enter the payment number'}</h2>
       {page.refs.length > 0 && (
         <ul className="refs">
           {page.refs.map((one) => (

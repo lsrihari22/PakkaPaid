@@ -186,14 +186,15 @@ export async function updateEvent(db: Db, userId: number, id: number, body: Even
   return transaction(db, async (tx) => {
     const event = await ownedEvent(tx, userId, id, true)
     const moved = event.upi_id !== '' && event.upi_id !== body.upiId
-    const guarded = moved && (await one(tx, 'select 1 from registrations where event_id = $1 and amount_paise > 0 limit 1', [id])) !== undefined
+    const guarded = moved && event.status !== 'draft'
     if (guarded && !(body.password && (await passwordOk(body.password)))) {
-      throw new HttpError(403, body.password ? 'That password is not right.' : 'People have already registered, so changing the UPI ID needs your password.', { needPassword: true })
+      throw new HttpError(403, body.password ? 'That password is not right.' : 'This event is published, so changing the UPI ID needs your password.', { needPassword: true })
     }
+    const used = guarded && (await one(tx, 'select 1 from registrations where event_id = $1 and amount_paise > 0 limit 1', [id])) !== undefined
     await tx.query(
       `update events set title = $1, description = $2, venue = $3, starts_at = $4, closes_at = $5, payee_name = $6, upi_id = $7,
          upi_is_business = $8, contact = $9, questions = $10, upi_changed_at = case when $12 then now() else upi_changed_at end, earlier_upi = $13 where id = $11`,
-      [...values(body), id, guarded, JSON.stringify(guarded ? [...event.earlier_upi, { upiId: event.upi_id, until: indiaDay() }] : event.earlier_upi)],
+      [...values(body), id, guarded, JSON.stringify(used ? [...event.earlier_upi, { upiId: event.upi_id, until: indiaDay() }] : event.earlier_upi)],
     )
     await saveTickets(tx, id, body.tickets)
     if (guarded) await tx.query(`insert into activity (event_id, kind, detail) values ($1, 'upi-changed', $2)`, [id, `${event.upi_id} to ${body.upiId}`])

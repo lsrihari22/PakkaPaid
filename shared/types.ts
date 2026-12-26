@@ -74,6 +74,7 @@ export interface TicketPage {
   entered: number
   heldUntil: string | null
   soldOut: boolean
+  closed: boolean
 }
 
 export type Closed = 'draft' | 'closed' | 'over' | null

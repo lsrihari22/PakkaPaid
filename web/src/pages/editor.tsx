@@ -167,7 +167,7 @@ function Form({ event }: { event: OwnEvent | null }) {
                 </div>
               )}
             </div>
-            {askPassword && <Field label="Your password" type="password" autoComplete="current-password" hint="Needed because people already registered. It protects them if someone else gets into your account." value={password} onChange={(e) => setPassword(e.target.value)} />}
+            {askPassword && <Field label="Your password" type="password" autoComplete="current-password" hint="Needed because the event is published. It protects the people who pay if someone else gets into your account." value={password} onChange={(e) => setPassword(e.target.value)} />}
           </section>
         )}
 

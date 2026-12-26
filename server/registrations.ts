@@ -174,6 +174,7 @@ export async function ticketPage(db: Queryable, token: string): Promise<TicketPa
     paidPaise: r.paid_paise, refs: r.refs, payerName: r.payer_name, gateCode: state === 'confirmed' ? r.gate_code : null, entered: r.entered,
     heldUntil: state === 'unpaid' && r.holds && r.seats !== null ? r.held_until.toISOString() : null,
     soldOut: state !== 'cancelled' && !r.holds && r.seats !== null && r.taken + r.quantity > r.seats,
+    closed: state === 'unpaid' && !r.holds && closedReason(r) !== null,
   }
 }
 

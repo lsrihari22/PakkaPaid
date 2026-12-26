@@ -68,9 +68,13 @@ export const Loading = () => <p className="loading" role="status">Loading…</p>
 export function Problem({ error, retry }: { error: ApiError; retry?: () => void }) {
   return (
     <div className="empty">
-      <h1>{error.status === 404 ? 'Not found' : error.status === 410 ? 'Taken down' : 'This did not load'}</h1>
+      <h1>{error.status === 404 ? 'Not found' : error.status === 410 ? 'Taken down' : error.status === 401 ? 'Log in again' : 'This did not load'}</h1>
       <p role="alert">{error.message}</p>
-      {retry && ![404, 410].includes(error.status) && <button type="button" className="button" onClick={retry}>Try again</button>}
+      {error.status === 401 ? (
+        <button type="button" className="button primary" onClick={() => location.reload()}>Log in</button>
+      ) : (
+        retry && ![404, 410].includes(error.status) && <button type="button" className="button" onClick={retry}>Try again</button>
+      )}
     </div>
   )
 }

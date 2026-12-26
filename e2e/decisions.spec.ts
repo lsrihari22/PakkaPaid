@@ -4,7 +4,8 @@ import type { RegistrationList } from '../shared/types.ts'
 import { slash } from '../test/engine/bank.ts'
 import { hdfc } from '../test/engine/layouts.ts'
 import { linesPdf } from '../test/engine/pdf.ts'
-import { accessible, anotherEvent, credit, listOf, phone, quickEvent, refOn, registerFast, sql, today, watch, withBalance } from './helpers.ts'
+import { SHEET_LAYOUTS } from '../test/engine/sheets.ts'
+import { accessible, anotherEvent, credit, giveNumber, listOf, phone, quickEvent, refOn, registerFast, sql, today, watch, withBalance } from './helpers.ts'
 
 const day = addDays(today, -3)
 const later = () => credit(addDays(today, -1), refOn(day), 'Someone Else')
@@ -224,4 +225,69 @@ test('the operator can stop an organiser whose page was reported', async ({ page
   await expect(report.getByRole('button', { name: 'Block the organiser' })).toBeVisible()
   await page.reload()
   await expect(page.getByRole('heading', { name: `${title} again` })).toBeVisible()
+})
+
+const FIRST = ['Aarav', 'Diya', 'Kabir', 'Meera', 'Rohan', 'Sneha', 'Vikram', 'Ananya', 'Farhan', 'Pooja', 'Nikhil', 'Tara', 'Imran', 'Kavya', 'Arjun', 'Ishita', 'Lakshmi', 'Joel', 'Sana', 'Harsh', 'Nandini', 'Yusuf', 'Gauri', 'Manish', 'Ritu', 'Suresh', 'Bhavna', 'Chetan', 'Leela', 'Omkar']
+const LAST = ['Kulkarni', 'Reddy', 'Khan', 'Iyer', 'Patil', 'Das', 'Sharma', 'Hegde', 'Nair', 'Singh', 'Desai', 'Bose', 'Mathew', 'Gowda', 'Joshi', 'Rao', 'Pillai', 'Mehta', 'Verma', 'Dutta', 'Shetty', 'Bhat', 'Kaur', 'Fernandes', 'Mishra', 'Jain', 'Thomas', 'Naidu', 'Yadav', 'Chawla', 'Ghosh', 'Saxena', 'Menon', 'Prasad', 'Tiwari', 'Kamat', 'Sethi', 'Arora', 'Banerjee', 'Dalvi']
+
+test('1,200 people are confirmed with one click, also when the connection breaks in the middle', async ({ page }) => {
+  const event = await quickEvent(page)
+  const people = Array.from({ length: 1200 }, (_, i) => ({
+    name: `${FIRST[i % 30]} ${LAST[Math.floor(i / 30)]}`, ref: `${refOn(day).slice(0, 4)}${String((i * 83_331) % 100_000_000).padStart(8, '0')}`,
+  }))
+  await page.goto(`/app/events/${event.id}`)
+  await sql(page, 'update events set pass_at = now() where id = $1', [event.id])
+  await sql(
+    page,
+    `with given as (select * from unnest($3::text[], $4::text[]) with ordinality as x(name, ref, n)),
+     added as (
+       insert into registrations (event_id, ticket_id, client_key, code, token, gate_code, name, email, phone, amount_paise, state, claimed_at)
+       select $1::bigint, $2::bigint, 'bulk-key-' || n, 'B' || $1::bigint || '-' || n, 'bulk-token-' || $1::bigint || '-' || n, 'BULK-' || $1::bigint || '-' || n, name,
+         'bulk' || n || '@example.com', '9876501234', 30000, 'checking', now() from given returning id, client_key
+     )
+     insert into payments (registration_id, ref) select added.id, given.ref from added join given on added.client_key = 'bulk-key-' || given.n`,
+    [event.id, event.tickets[0]!.id, people.map(({ name }) => name), people.map(({ ref }) => ref)],
+  )
+  const sizes: number[] = []
+  await page.route(`**/api/my/events/${event.id}/confirm`, async (route) => {
+    sizes.push(route.request().postDataJSON().items.length)
+    if (sizes.length === 2) return route.abort()
+    return route.continue()
+  })
+  await page.goto(`/app/events/${event.id}/check`)
+  const list = withBalance([...people.map(({ name, ref }) => credit(day, ref, name)), later()])
+  await page.locator('input[type=file]').setInputFiles({ name: 'statement.xls', mimeType: 'application/vnd.ms-excel', buffer: Buffer.from(SHEET_LAYOUTS[0]!.make(list)) })
+  await expect(page.getByRole('heading', { name: '1200 of 1200 really paid' })).toBeVisible()
+  await page.getByRole('button', { name: 'Confirm all 1200' }).click()
+  await expect(page.getByText('1000 people confirmed.')).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('No connection.')
+  await page.getByRole('button', { name: 'Confirm all 200' }).click()
+  await expect(page.getByText('200 people confirmed.')).toBeVisible()
+  expect(sizes).toEqual([1000, 200, 200])
+  expect((await listOf(page, event)).registrations.filter((one) => one.state === 'confirmed')).toHaveLength(1200)
+})
+
+test('whoever did not pay in time is not asked for money after registration closed', async ({ page, browser }) => {
+  const event = await quickEvent(page)
+  const guest = await phone(browser, `/r/${await registerFast(page, event, 'Slow Person')}`)
+  await expect(guest.getByRole('heading', { name: 'Pay ₹300' })).toBeVisible()
+  await sql(guest, `update registrations set created_at = now() - interval '61 minutes' where event_id = $1`, [event.id])
+  await page.request.post(`/api/my/events/${event.id}/status`, { data: { status: 'closed' } })
+  await guest.reload()
+  await expect(guest.getByRole('heading', { name: 'Registration is closed' })).toBeVisible()
+  await expect(guest.getByRole('alert')).toContainText('Do not pay now.')
+  await expect(guest.getByText('asha.rao@okbank')).toHaveCount(0)
+  await accessible(guest, 'closed before paying')
+  await giveNumber(guest, refOn(day))
+})
+
+test('after a login has run out, the way back leads to the same page', async ({ page }) => {
+  const event = await quickEvent(page)
+  await page.goto(`/app/events/${event.id}`)
+  await page.getByRole('link', { name: 'Edit' }).waitFor()
+  await page.context().clearCookies()
+  await page.getByRole('link', { name: 'Edit' }).click()
+  await expect(page.getByRole('heading', { name: 'Log in again' })).toBeVisible()
+  await page.getByRole('button', { name: 'Log in' }).click()
+  await expect(page).toHaveURL(`/login?next=${encodeURIComponent(`/app/events/${event.id}/edit`)}`)
 })

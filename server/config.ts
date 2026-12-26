@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { z } from 'zod'
+import { UPI_ID } from '../shared/upi.ts'
 
 const blank = (value: unknown) => (value === '' ? undefined : value)
 const text = z.preprocess(blank, z.string().trim().optional())
@@ -42,6 +43,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const e = parsed.data
   const baseUrl = (e.BASE_URL ?? e.RENDER_EXTERNAL_URL ?? `http://localhost:${e.PORT}`).replace(/\/+$/, '')
   if (!URL.canParse(baseUrl)) throw new Error(`BASE_URL is not a web address: ${baseUrl}`)
+  if (e.OPERATOR_UPI_ID && !UPI_ID.test(e.OPERATOR_UPI_ID)) throw new Error(`OPERATOR_UPI_ID is not a UPI ID: ${e.OPERATOR_UPI_ID}`)
   if (e.SMTP_URL && !e.MAIL_FROM) throw new Error('SMTP_URL is set, so MAIL_FROM is needed too')
   return {
     databaseUrl: e.DATABASE_URL,
