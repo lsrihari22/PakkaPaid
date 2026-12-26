@@ -29,13 +29,11 @@ export function PayBox({ upiId, payeeName, paise, note, business = false }: Prop
         <dl className="pay-lines">
           <div>
             <dt>Amount</dt>
-            <dd className="big">{rupees(paise)}</dd>
-            <CopyButton text={plainRupees(paise)} label="Copy the amount">Copy</CopyButton>
+            <dd className="big"><span>{rupees(paise)}</span><CopyButton text={plainRupees(paise)} label="Copy the amount">Copy</CopyButton></dd>
           </div>
           <div>
             <dt>UPI ID</dt>
-            <dd>{upiId}</dd>
-            <CopyButton text={upiId} label="Copy the UPI ID">Copy</CopyButton>
+            <dd><span>{upiId}</span><CopyButton text={upiId} label="Copy the UPI ID">Copy</CopyButton></dd>
           </div>
           <div>
             <dt>Name you should see</dt>
@@ -43,8 +41,7 @@ export function PayBox({ upiId, payeeName, paise, note, business = false }: Prop
           </div>
           <div>
             <dt>Note</dt>
-            <dd>{note}</dd>
-            <CopyButton text={note} label="Copy the note">Copy</CopyButton>
+            <dd><span>{note}</span><CopyButton text={note} label="Copy the note">Copy</CopyButton></dd>
           </div>
         </dl>
         {business && phone && <a className="button primary block" href={link}>Open my UPI app</a>}

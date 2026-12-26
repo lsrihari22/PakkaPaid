@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useNavigate, useParams } from 'react-router'
 import { api } from '../api.ts'
 import { ErrorText, Field, Shell, useAction, useApp, useTitle } from '../ui.tsx'
 
@@ -15,15 +15,8 @@ const Frame = ({ title, children }: { title: string; children: ReactNode }) => {
   )
 }
 
-const nextPage = (params: URLSearchParams) => {
-  const next = params.get('next') ?? ''
-  return /^\/app(\/|$)/.test(next) ? next : '/app'
-}
-
 export function Login() {
   const { refresh, info } = useApp()
-  const navigate = useNavigate()
-  const [params] = useSearchParams()
   const { busy, error, run } = useAction()
   const [form, setForm] = useState({ email: '', password: '' })
   return (
@@ -35,7 +28,6 @@ export function Login() {
           void run(async () => {
             await api('/auth/login', 'POST', form)
             await refresh()
-            navigate(nextPage(params), { replace: true })
           })
         }}
       >
@@ -51,7 +43,6 @@ export function Login() {
 
 export function Signup() {
   const { refresh } = useApp()
-  const navigate = useNavigate()
   const { busy, error, field, run } = useAction()
   const [form, setForm] = useState({ name: '', email: '', password: '' })
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value })
@@ -65,7 +56,6 @@ export function Signup() {
           void run(async () => {
             await api('/auth/signup', 'POST', form)
             await refresh()
-            navigate('/app/new', { replace: true })
           })
         }}
       >

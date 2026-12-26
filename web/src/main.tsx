@@ -35,6 +35,11 @@ function ScrollToTop() {
   return null
 }
 
+const nextPage = (search: string) => {
+  const next = new URLSearchParams(search).get('next') ?? ''
+  return /^\/(app|operator)(\/|$)/.test(next) ? next : '/app'
+}
+
 function NotFound() {
   useTitle('Page not found')
   return (
@@ -50,7 +55,7 @@ function NotFound() {
 function App() {
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [error, setError] = useState('')
-  const { pathname } = useLocation()
+  const { pathname, search } = useLocation()
   const refresh = useCallback(async () => {
     try {
       setInfo(await api<AppInfo>('/app'))
@@ -75,7 +80,7 @@ function App() {
     )
   }
   const guard = (page: ReactNode) => (info.me ? page : <Navigate to={`/login?next=${encodeURIComponent(pathname)}`} replace />)
-  const guest = (page: ReactNode) => (info.me ? <Navigate to="/app" replace /> : page)
+  const guest = (page: ReactNode, to: string) => (info.me ? <Navigate to={to} replace /> : page)
   return (
     <AppContext.Provider value={{ info, refresh }}>
       <Suspense fallback={<Loading />}>
@@ -85,8 +90,8 @@ function App() {
           <Route path="/e/:slug" element={<EventPage />} />
           <Route path="/r/:token" element={<TicketView />} />
           <Route path="/gate/:token" element={<Gate />} />
-          <Route path="/login" element={guest(<Login />)} />
-          <Route path="/signup" element={guest(<Signup />)} />
+          <Route path="/login" element={guest(<Login />, nextPage(search))} />
+          <Route path="/signup" element={guest(<Signup />, '/app/new')} />
           <Route path="/forgot" element={<Forgot />} />
           <Route path="/reset/:token" element={<Reset />} />
           <Route path="/verify/:token" element={<Verify />} />

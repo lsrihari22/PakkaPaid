@@ -36,6 +36,7 @@ export function Gate() {
   const [people, setPeople] = useState<GatePerson[] | null>(null)
   const busy = useRef(false)
   const last = useRef({ code: '', at: 0 })
+  const [again, setAgain] = useState(0)
   useTitle(event ? `Gate, ${event.title}` : 'Gate')
 
   useEffect(() => {
@@ -48,11 +49,22 @@ export function Gate() {
     navigator.vibrate?.(next.tone === 'good' ? 80 : [80, 60, 80])
   }, [])
 
+  const dismiss = useCallback(() => {
+    last.current.at = Date.now()
+    setShown(null)
+  }, [])
+
   useEffect(() => {
     if (!shown?.undo) return
-    const timer = setTimeout(() => setShown(null), 2600)
+    const timer = setTimeout(dismiss, 2600)
     return () => clearTimeout(timer)
-  }, [shown])
+  }, [shown, dismiss])
+
+  useEffect(() => {
+    if (!again) return
+    const timer = setTimeout(() => setAgain(0), 1500)
+    return () => clearTimeout(timer)
+  }, [again])
 
   const attempt = async (work: () => Promise<Shown | null>) => {
     if (busy.current) return
@@ -63,6 +75,7 @@ export function Gate() {
       else setShown(null)
       void reload()
     } catch (e) {
+      last.current = { code: '', at: 0 }
       tell({ tone: 'bad', title: 'Try again', text: errorText(e), person: null })
     } finally {
       busy.current = false
@@ -70,8 +83,13 @@ export function Gate() {
   }
 
   const onCode = (code: string) => {
-    if (code === last.current.code && Date.now() - last.current.at < 4000) return
-    last.current = { code, at: Date.now() }
+    const now = Date.now()
+    if (code === last.current.code && now - last.current.at < 5000) {
+      last.current.at = now
+      return setAgain(now)
+    }
+    last.current = { code, at: now }
+    setAgain(0)
     void attempt(async () => present(await api<GateScan>(`/gate/${token}/scan`, 'POST', { code })))
   }
 
@@ -113,6 +131,7 @@ export function Gate() {
       </header>
       <div className="gate-view">
         <Scanner paused={shown !== null} onCode={onCode} />
+        <p className="gate-again" role="status">{again > 0 && !shown && 'This ticket was just scanned.'}</p>
         {shown && (
           <div className={`gate-result ${shown.tone}`} role="alert">
             <h2>{shown.title}</h2>
@@ -127,7 +146,7 @@ export function Gate() {
             )}
             <div className="gate-acts">
               {shown.undo && shown.person && <button type="button" onClick={() => undo(shown.person!, shown.undo!)}>Undo</button>}
-              <button type="button" onClick={() => setShown(null)}>{shown.tone === 'good' && shown.undo ? 'Next' : 'Scan the next one'}</button>
+              <button type="button" onClick={dismiss}>{shown.tone === 'good' && shown.undo ? 'Next' : 'Scan the next one'}</button>
             </div>
           </div>
         )}

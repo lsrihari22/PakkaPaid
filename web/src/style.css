@@ -289,11 +289,12 @@ form { display: flex; flex-direction: column; gap: 16px; }
 .pay-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .phone-first .pay-qr { order: 1; padding-top: 16px; border-top: 1.5px dashed var(--line); }
 @media (min-width: 640px) { .phone-first .pay-qr { padding: 0; border: 0; } .pay { grid-template-columns: 220px 1fr; align-items: start; } }
-.pay-lines > div { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 12px; padding: 8px 0; border-bottom: 1.5px dashed var(--line); }
-.pay-lines dt { color: var(--quiet); font-size: 15px; grid-column: 1; }
-.pay-lines dd { font-weight: 620; overflow-wrap: anywhere; grid-column: 1; }
-.pay-lines dd.big { font-size: 27px; font-weight: 760; line-height: 1.1; }
-.pay-lines button { grid-column: 2; grid-row: 1 / span 2; }
+.pay-lines > div { padding: 8px 0; border-bottom: 1.5px dashed var(--line); }
+.pay-lines dt { color: var(--quiet); font-size: 15px; }
+.pay-lines dd { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-weight: 620; }
+.pay-lines dd > span { overflow-wrap: anywhere; min-width: 0; }
+.pay-lines dd.big > span { font-size: 27px; font-weight: 760; line-height: 1.1; }
+.pay-lines button { margin: -19px 0 -3px; flex: none; }
 details ol { padding-left: 22px; margin: 8px 0; }
 details > p { margin-top: 8px; }
 .refs li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 6px 0; }
@@ -388,6 +389,8 @@ dialog::backdrop { background: rgb(10 9 7 / 0.55); }
 .camera video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .aim { width: min(62vw, 280px); aspect-ratio: 1; border-radius: 22px; border: 4px solid #ffb81c; box-shadow: 0 0 0 200vmax rgb(0 0 0 / 0.38); position: relative; }
 .camera p { position: absolute; bottom: 24px; }
+.gate-again { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); background: #fff; color: #1b1a17; padding: 9px 16px; border-radius: 8px; font-weight: 620; white-space: nowrap; }
+.gate-again:empty { display: none; }
 .gate-result { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; text-align: center; padding: 24px; color: #fff; }
 .gate-result.good { background: #0b6b36; }
 .gate-result.bad { background: #ab231b; }
