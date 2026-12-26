@@ -95,7 +95,7 @@ export async function liveEvent(agent: Agent, change: Record<string, unknown> = 
 let people = 0
 export const person = (event: OwnEvent, change: Record<string, unknown> = {}) => {
   people++
-  return { key: randomUUID(), ticketId: event.tickets[0]!.id, quantity: 1, name: `Person ${people}`, email: `person${people}@example.com`, phone: '9876501234', answers: {}, ...change }
+  return { key: randomUUID(), ticketId: event.tickets[0]!.id, quantity: 1, name: `Person ${people}`, email: `person${people}@example.com`, phone: `98${String(people).padStart(8, '0')}`, answers: {}, ...change }
 }
 
 export async function registered(app: App, event: OwnEvent, change: Record<string, unknown> = {}, ref?: string) {
@@ -109,7 +109,9 @@ export const pageOf = async (app: App, token: string): Promise<TicketPage> => (a
 
 export const listOf = async (agent: Agent, event: OwnEvent): Promise<RegistrationList> => (await agent.get(`/api/my/events/${event.id}/registrations`).expect(200)).body
 
-export const confirmItem = (id: number, change: Record<string, unknown> = {}) => ({ id, refs: [], paidPaise: null, paidOn: null, ...change })
+export function confirmItem(id: number, { refs = [], paidPaise = null, paidOn = null }: { refs?: string[]; paidPaise?: number | null; paidOn?: string | null } = {}) {
+  return { id, payments: refs.length ? [{ refs, paise: paidPaise ?? 50_000 }] : [], paidPaise, paidOn }
+}
 
 let refs = 0
 export const newRef = () => `6346${String(++refs).padStart(8, '0')}`

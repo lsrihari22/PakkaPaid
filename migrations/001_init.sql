@@ -5,6 +5,7 @@ create table users (
   password_hash text not null,
   verified_at timestamptz,
   is_operator boolean not null default false,
+  blocked_at timestamptz,
   created_at timestamptz not null default now()
 );
 
@@ -26,6 +27,7 @@ create index account_tokens_user on account_tokens (user_id);
 create table events (
   id bigint generated always as identity primary key,
   user_id bigint not null references users on delete cascade,
+  client_key text,
   slug text not null unique,
   title text not null,
   description text not null default '',
@@ -36,6 +38,7 @@ create table events (
   upi_id text not null default '',
   upi_is_business boolean not null default false,
   upi_changed_at timestamptz,
+  earlier_upi jsonb not null default '[]',
   contact text not null default '',
   questions jsonb not null default '[]',
   status text not null default 'draft' check (status in ('draft', 'live', 'closed')),
@@ -45,9 +48,9 @@ create table events (
   poster bytea,
   poster_type text,
   poster_tag text,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  unique (user_id, client_key)
 );
-create index events_user on events (user_id);
 
 create table tickets (
   id bigint generated always as identity primary key,
@@ -77,6 +80,8 @@ create table registrations (
   payer_name text not null default '',
   state text not null default 'unpaid' check (state in ('unpaid', 'checking', 'confirmed', 'problem', 'cancelled')),
   problem text check (problem in ('missing', 'short', 'reused', 'noref')),
+  problem_at timestamptz,
+  late boolean not null default false,
   claimed_at timestamptz,
   confirmed_at timestamptz,
   confirmed_how text check (confirmed_how in ('statement', 'manual', 'free')),
@@ -85,6 +90,7 @@ create table registrations (
   paid_on date,
   entered int not null default 0,
   entered_at timestamptz,
+  entry_key text,
   created_at timestamptz not null default now(),
   unique (event_id, client_key),
   check (entered between 0 and quantity)
@@ -134,7 +140,10 @@ create table purchases (
 
 create table reports (
   id bigint generated always as identity primary key,
-  event_id bigint not null references events on delete cascade,
+  event_id bigint references events on delete set null,
+  event_title text not null,
+  organiser text not null,
+  organiser_email text not null,
   reason text not null,
   contact text not null default '',
   created_at timestamptz not null default now(),
@@ -143,10 +152,11 @@ create table reports (
 
 create table emails (
   id bigint generated always as identity primary key,
+  kind text not null default 'account' check (kind in ('account', 'links', 'ticket', 'problem')),
   registration_id bigint references registrations on delete cascade,
+  organiser_id bigint references users on delete cascade,
   recipient text not null,
   reply_to text not null default '',
-  from_name text not null default '',
   subject text not null,
   body_text text not null,
   body_html text not null,
@@ -159,3 +169,6 @@ create table emails (
 );
 create index emails_queue on emails (next_attempt_at) where status = 'queued';
 create index emails_sent on emails (sent_at) where status = 'sent';
+create index emails_registration on emails (registration_id, id);
+create index emails_organiser on emails (organiser_id, created_at);
+create index emails_recipient on emails (recipient, created_at);

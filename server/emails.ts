@@ -12,7 +12,10 @@ export interface Message {
 const escape = (value: string) =>
   value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
-const plain = (value: string, max = 100) => value.replace(/\s+/g, ' ').replace(/(https?:\/\/|www\.)/gi, '').trim().slice(0, max)
+const plain = (value: string, max = 100) =>
+  value.replace(/\s+/g, ' ').replace(/(https?:\/\/|www\.)/gi, '').replace(/(?<=[\p{L}\d])\.(?=\p{L})/gu, '. ').trim().slice(0, max)
+
+const reachable = (contact: string) => (/^[^\s@]+@[^\s@]+$/.test(contact) ? contact : plain(contact))
 
 interface Parts {
   heading: string
@@ -76,7 +79,7 @@ export function ticketEmail(mail: TicketMail) {
     ],
     qr: mail.gateCode,
     button: { label: 'Open your ticket', url: mail.url },
-    after: ['The QR code lets you in once, so do not post it anywhere.', ...(mail.event.contact ? [`Questions? Contact the organiser: ${plain(mail.event.contact)}`] : [])],
+    after: ['The QR code lets you in once, so do not post it anywhere.', ...(mail.event.contact ? [`Questions? Contact the organiser: ${reachable(mail.event.contact)}`] : [])],
   })
 }
 
@@ -100,7 +103,7 @@ export function problemEmail(mail: { title: string; name: string; contact: strin
       'Open your page, compare the 12-digit number with the one in your UPI app, and correct it.',
     ],
     button: { label: 'Check my payment', url: mail.url },
-    after: mail.contact ? [`Questions? Contact the organiser: ${plain(mail.contact)}`] : [],
+    after: mail.contact ? [`Questions? Contact the organiser: ${reachable(mail.contact)}`] : [],
   })
 }
 

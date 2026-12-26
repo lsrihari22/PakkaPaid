@@ -99,6 +99,25 @@ describe('accounts', () => {
     for (let i = 0; i < 12; i++) statuses.push((await request(app).post('/api/auth/login').send({ email: 'x@example.com', password: 'guess' })).status)
     expect(statuses.slice(0, 10)).toEqual(Array(10).fill(400))
     expect(statuses.slice(10)).toEqual([429, 429])
+    const { body, headers } = await request(app).post('/api/auth/login').send({ email: 'x@example.com', password: 'guess' }).expect(429)
+    expect(body.error).toBe('Too many tries. Try again in 15 minutes.')
+    expect(Number(headers['retry-after'])).toBeGreaterThan(880)
+    await request(app).post('/api/auth/login').send({ email: 'y@example.com', password: 'guess' }).expect(400)
+  })
+
+  test('nobody can fill the inbox of somebody else with reset mails', async () => {
+    const { app, sender, sent } = setup(db, { limits: true, env: { TRUST_PROXY: '1' } })
+    const { email } = await organiser(app, db)
+    const statuses: number[] = []
+    for (let i = 0; i < 7; i++) statuses.push((await request(app).post('/api/auth/forgot').set('X-Forwarded-For', `203.0.113.${i}`).send({ email: ` ${email.toUpperCase()}` })).status)
+    expect(statuses).toEqual([200, 200, 200, 200, 200, 429, 429])
+    await sender.settled()
+    expect(sent.filter((mail) => mail.text.includes('/reset/')).length).toBeLessThanOrEqual(5)
+  })
+
+  test('the health check answers while the database is away', async () => {
+    const { app } = setup({ query: () => Promise.reject(new Error('no database')) } as unknown as Db)
+    expect((await request(app).get('/healthz').expect(200)).body).toEqual({ ok: true })
   })
 
   test('operator pages do not exist for other people', async () => {

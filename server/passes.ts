@@ -61,26 +61,48 @@ export async function decidePurchases(db: Db, { ids, state }: z.infer<typeof dec
 export const reportBody = z.object({ reason: z.string().trim().min(5, 'Say in a few words what is wrong').max(1000), contact: z.string().trim().max(120).default('') })
 
 export async function report(db: Queryable, slug: string, body: z.infer<typeof reportBody>) {
-  const event = await one<{ id: number }>(db, `select id from events where slug = $1 and status <> 'draft'`, [slug])
-  if (!event) throw notFound('This event')
-  await db.query('insert into reports (event_id, reason, contact) values ($1, $2, $3)', [event.id, body.reason, body.contact])
+  const { rowCount } = await db.query(
+    `insert into reports (event_id, event_title, organiser, organiser_email, reason, contact)
+     select e.id, e.title, u.name, u.email, $2, $3 from events e join users u on u.id = e.user_id where e.slug = $1 and e.status <> 'draft'`,
+    [slug, body.reason, body.contact],
+  )
+  if (!rowCount) throw notFound('This event')
 }
 
 export async function listReports(db: Queryable): Promise<OperatorReport[]> {
-  const rows = await many<{ id: number; event_id: number; title: string; slug: string; name: string; email: string; reason: string; contact: string; created_at: Date; blocked: boolean }>(
+  const rows = await many<{
+    id: number; event_id: number | null; event_title: string; slug: string | null; organiser: string; organiser_email: string; reason: string; contact: string
+    created_at: Date; blocked: boolean; account_blocked: boolean
+  }>(
     db,
-    `select r.id, r.event_id, e.title, e.slug, u.name, u.email, r.reason, r.contact, r.created_at, e.blocked_at is not null as blocked
-     from reports r join events e on e.id = r.event_id join users u on u.id = e.user_id where r.closed_at is null order by r.id desc limit 500`,
+    `select r.*, e.slug, e.blocked_at is not null as blocked, u.blocked_at is not null as account_blocked
+     from reports r left join events e on e.id = r.event_id left join users u on u.id = e.user_id where r.closed_at is null order by r.id desc limit 500`,
   )
   return rows.map((r) => ({
-    id: r.id, eventId: r.event_id, title: r.title, slug: r.slug, organiser: r.name, email: r.email, reason: r.reason, contact: r.contact,
-    createdAt: r.created_at.toISOString(), blocked: r.blocked,
+    id: r.id, eventId: r.event_id, title: r.event_title, slug: r.slug, organiser: r.organiser, email: r.organiser_email, reason: r.reason, contact: r.contact,
+    createdAt: r.created_at.toISOString(), blocked: r.blocked, accountBlocked: r.account_blocked,
   }))
 }
 
-export async function setBlocked(db: Queryable, eventId: number, blocked: boolean) {
-  const { rowCount } = await db.query('update events set blocked_at = case when $2 then now() end where id = $1', [eventId, blocked])
-  if (!rowCount) throw notFound('This event')
+export const blockBody = z.object({ blocked: z.boolean(), account: z.boolean().default(false) })
+
+export async function setBlocked(db: Db, eventId: number, { blocked, account }: z.infer<typeof blockBody>) {
+  await transaction(db, async (tx) => {
+    const event = await one<{ user_id: number }>(tx, 'select user_id from events where id = $1', [eventId])
+    if (!event) throw notFound('This event')
+    if (account) await tx.query('update users set blocked_at = case when $2 then now() end where id = $1', [event.user_id, blocked])
+    const events = await many<{ id: number }>(
+      tx,
+      `update events set blocked_at = case when $2 then coalesce(blocked_at, now()) end where ${account ? 'user_id' : 'id'} = $1 returning id`,
+      [account ? event.user_id : eventId, blocked],
+    )
+    if (blocked) {
+      await tx.query(
+        `update emails m set status = 'failed', body_text = '', body_html = '', qr = null from registrations r where r.id = m.registration_id and r.event_id = any($1) and m.status = 'queued'`,
+        [events.map(({ id }) => id)],
+      )
+    }
+  })
 }
 
 export const closeReport = (db: Queryable, id: number) => db.query('update reports set closed_at = now() where id = $1', [id])

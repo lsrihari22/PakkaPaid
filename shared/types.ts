@@ -44,7 +44,7 @@ export interface PublicEvent {
   poster: string | null
   questions: Question[]
   tickets: PublicTicket[]
-  closed: 'draft' | 'closed' | 'over' | null
+  closed: Closed
   preview: boolean
 }
 
@@ -72,15 +72,18 @@ export interface TicketPage {
   payerName: string
   gateCode: string | null
   entered: number
+  heldUntil: string | null
   soldOut: boolean
 }
+
+export type Closed = 'draft' | 'closed' | 'over' | null
 
 export interface EventSummary {
   id: number
   slug: string
   title: string
   startsAt: string
-  status: EventStatus
+  closed: Closed
   blocked: boolean
   confirmed: number
   toCheck: number
@@ -109,9 +112,11 @@ export interface OwnEvent {
   upiId: string
   upiIsBusiness: boolean
   upiChangedAt: string | null
+  earlierUpi: { upiId: string; until: string }[]
   contact: string
   questions: Question[]
   status: EventStatus
+  closed: Closed
   blocked: boolean
   gateToken: string
   poster: string | null
@@ -146,16 +151,17 @@ export interface Registration {
   entered: number
   enteredAt: string | null
   createdAt: string
+  mail: 'queued' | 'sent' | 'failed' | null
 }
 
 export interface RegistrationList {
   registrations: Registration[]
-  usedElsewhere: { ref: string; paise: number; where: string }[]
+  usedElsewhere: { id: number; ref: string; paise: number; where: string }[]
 }
 
 export interface ConfirmItem {
   id: number
-  refs: string[]
+  payments: { refs: string[]; paise: number }[]
   paidPaise: number | null
   paidOn: string | null
 }
@@ -163,6 +169,9 @@ export interface ConfirmItem {
 export interface ConfirmResult {
   confirmed: number[]
   waiting: number
+  taken: { id: number; where: string[] }[]
+  full: { id: number; ticket: string }[]
+  mailed: number
 }
 
 export interface GateEvent {
@@ -209,13 +218,14 @@ export interface OperatorPurchase {
 
 export interface OperatorReport {
   id: number
-  eventId: number
+  eventId: number | null
   title: string
-  slug: string
+  slug: string | null
   organiser: string
   email: string
   reason: string
   contact: string
   createdAt: string
   blocked: boolean
+  accountBlocked: boolean
 }

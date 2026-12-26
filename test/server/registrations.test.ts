@@ -133,14 +133,14 @@ describe('confirming', () => {
     const token = await registered(app, event, { name: 'Rahul Kumar', email: 'rahul@example.com' }, ref)
     const [row] = (await listOf(agent, event)).registrations
     const body = { how: 'statement', items: [confirmItem(row!.id, { refs: [ref], paidPaise: 50_000, paidOn: '2026-12-12' })] }
-    expect((await agent.post(`/api/my/events/${event.id}/confirm`).send(body).expect(200)).body).toEqual({ confirmed: [row!.id], waiting: 0 })
-    expect((await agent.post(`/api/my/events/${event.id}/confirm`).send(body).expect(200)).body).toEqual({ confirmed: [], waiting: 0 })
+    expect((await agent.post(`/api/my/events/${event.id}/confirm`).send(body).expect(200)).body).toEqual({ confirmed: [row!.id], waiting: 0, taken: [], full: [], mailed: 1 })
+    expect((await agent.post(`/api/my/events/${event.id}/confirm`).send(body).expect(200)).body).toEqual({ confirmed: [], waiting: 0, taken: [], full: [], mailed: 0 })
     expect((await listOf(agent, event)).registrations[0]).toMatchObject({ state: 'confirmed', confirmedHow: 'statement', confirmedRefs: [ref], paidPaise: 50_000, paidOn: '2026-12-12' })
     const page = await pageOf(app, token)
     expect(page.gateCode).toMatch(/^PAKKA-/)
     await sender.settled()
     const mail = sent.find((m) => m.to === 'rahul@example.com')!
-    expect(mail).toMatchObject({ subject: 'Your ticket for Robowars 2027', replyTo: email, from: { name: 'Robowars 2027 via PakkaPaid' } })
+    expect(mail).toMatchObject({ subject: 'Your ticket for Robowars 2027', replyTo: email, from: { name: 'PakkaPaid' } })
     expect(mail.qr!.subarray(1, 4).toString()).toBe('PNG')
     expect(mail.text).toContain(`http://pakkapaid.test/r/${token}`)
     await request(app).post(`/api/registrations/${token}/payments`).send({ ref: newRef() }).expect(409)
@@ -203,10 +203,10 @@ describe('confirming', () => {
     await registered(app, first, {}, typed)
     const [row] = (await listOf(agent, first)).registrations
     await agent.post(`/api/my/events/${first.id}/confirm`).send({ how: 'statement', items: [confirmItem(row!.id, { refs: [real], paidPaise: 50_000 })] }).expect(200)
-    expect((await listOf(agent, second)).usedElsewhere).toEqual([{ ref: real, paise: 50_000, where: 'First event' }])
+    expect((await listOf(agent, second)).usedElsewhere).toEqual([{ id: row!.id, ref: real, paise: 50_000, where: 'First event' }])
     expect((await listOf(other.agent, await liveEvent(other.agent))).usedElsewhere).toEqual([])
     await agent.post(`/api/my/events/${first.id}/change`).send({ action: 'cancel', ids: [row!.id] }).expect(200)
-    expect((await listOf(agent, second)).usedElsewhere).toEqual([{ ref: real, paise: 50_000, where: 'First event' }])
+    expect((await listOf(agent, second)).usedElsewhere).toEqual([{ id: row!.id, ref: real, paise: 50_000, where: 'First event' }])
   })
 })
 

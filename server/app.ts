@@ -3,12 +3,12 @@ import { z } from 'zod'
 import type { AppInfo } from '../shared/types.ts'
 import * as auth from './auth.ts'
 import type { Config } from './config.ts'
-import { one, transaction, type Db } from './db.ts'
+import { many, one, transaction, type Db } from './db.ts'
 import { resetEmail, upiChangedEmail, verifyEmail } from './emails.ts'
 import * as events from './events.ts'
 import * as gate from './gate.ts'
 import { HttpError, notFound } from './http.ts'
-import { rateLimit } from './limit.ts'
+import { rateLimit, visitor } from './limit.ts'
 import { createSender, enqueue, type Mailer } from './mail.ts'
 import { pageRenderer } from './page.ts'
 import * as passes from './passes.ts'
@@ -38,8 +38,8 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
   const sender = createSender(db, config, mailer)
   const secure = config.baseUrl.startsWith('https:')
   const cookieName = secure ? '__Host-session' : 'session'
-  const limit = (max: number, minutes: number, key?: (body: any) => string) => rateLimit(limits, max, minutes, key)
-  const emailKey = (body: any) => String(body?.email ?? '').toLowerCase().slice(0, 254)
+  const limit = (max: number, minutes: number, key?: (req: Request) => string) => rateLimit(limits, max, minutes, key)
+  const emailOf = (req: Request) => String(req.body?.email ?? '').trim().toLowerCase().slice(0, 254)
 
   const app = express()
   app.disable('x-powered-by')
@@ -60,8 +60,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     next()
   })
 
-  app.get('/healthz', async (_req, res) => {
-    await db.query('select 1')
+  app.get('/healthz', (_req, res) => {
     res.json({ ok: true })
   })
 
@@ -135,7 +134,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.status(201).json({ ok: true })
   })
 
-  api.post('/auth/login', limit(30, 15), limit(10, 15, emailKey), async (req, res) => {
+  api.post('/auth/login', limit(60, 15), limit(10, 15, (req) => `${visitor(req)}|${emailOf(req)}`), async (req, res) => {
     const body = loginBody.parse(req.body)
     const user = await one<auth.User>(db, 'select * from users where email = $1', [body.email])
     if (!(await auth.checkPassword(body.password, user?.password_hash))) throw new HttpError(400, 'That email and password do not match.')
@@ -163,7 +162,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.json({ ok: true })
   })
 
-  api.post('/auth/forgot', limit(10, 60), limit(3, 60, emailKey), async (req, res) => {
+  api.post('/auth/forgot', limit(20, 60), limit(5, 60, emailOf), async (req, res) => {
     const { email } = z.object({ email: registrations.email }).parse(req.body)
     if (!mailer.configured) throw new HttpError(409, 'This server cannot send email, so the password cannot be reset here.')
     const user = await one<{ id: number; email: string }>(db, 'select id, email from users where email = $1', [email])
@@ -207,7 +206,9 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     const user = userOf(res)
     if (!(await auth.checkPassword(body.password, user.password_hash))) throw new HttpError(403, 'That password is not right.')
     await transaction(db, async (tx) => {
-      await tx.query('delete from registrations where event_id in (select id from events where user_id = $1)', [user.id])
+      await tx.query('select 1 from users where id = $1 for update', [user.id])
+      const own = await many<{ id: number }>(tx, 'select id from events where user_id = $1 order by id for no key update', [user.id])
+      await events.removeEvents(tx, own.map(({ id }) => id))
       await tx.query('delete from users where id = $1', [user.id])
     })
     res.clearCookie(cookieName, { path: '/', secure, httpOnly: true, sameSite: 'lax' }).json({ ok: true })
@@ -218,18 +219,20 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
   })
 
   api.get('/events/:slug/poster', async (req, res) => {
-    const picture = await events.poster(db, param(req, 'slug'))
-    res.set({ 'Content-Type': picture.poster_type, 'Cache-Control': 'public, max-age=31536000, immutable', 'Content-Security-Policy': "default-src 'none'" })
+    const picture = await events.poster(db, param(req, 'slug'), () => currentUser(req))
+    res.set({
+      'Content-Type': picture.poster_type, 'Cache-Control': picture.draft ? 'private, no-store' : 'public, max-age=31536000, immutable', 'Content-Security-Policy': "default-src 'none'",
+    })
     res.send(picture.poster)
   })
 
-  api.post('/events/:slug/registrations', limit(600, 10), async (req, res) => {
+  api.post('/events/:slug/registrations', limit(3000, 10), limit(600, 10, (req) => `${visitor(req)}|${param(req, 'slug').slice(0, 60)}`), async (req, res) => {
     const body = registrations.registrationBody.parse(req.body)
     const token = await registrations.register(db, param(req, 'slug'), body, (await currentUser(req))?.id ?? null)
     res.status(201).json({ token })
   })
 
-  api.post('/events/:slug/find', limit(200, 60), limit(3, 60, emailKey), async (req, res) => {
+  api.post('/events/:slug/find', limit(200, 60), limit(3, 60, emailOf), async (req, res) => {
     const body = z.object({ email: registrations.email }).parse(req.body)
     if (!mailer.configured) throw new HttpError(409, 'This server cannot send email. Ask the organiser for your link.')
     await registrations.sendLinks(db, config, param(req, 'slug'), body.email)
@@ -237,7 +240,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.json({ ok: true })
   })
 
-  api.post('/events/:slug/report', limit(5, 60), async (req, res) => {
+  api.post('/events/:slug/report', limit(20, 60), async (req, res) => {
     await passes.report(db, param(req, 'slug'), passes.reportBody.parse(req.body))
     res.json({ ok: true })
   })
@@ -246,12 +249,12 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.json(await registrations.ticketPage(db, param(req, 'token')))
   })
 
-  api.post('/registrations/:token/payments', limit(600, 10), async (req, res) => {
+  api.post('/registrations/:token/payments', limit(1500, 10), async (req, res) => {
     await registrations.addPayment(db, param(req, 'token'), registrations.paymentBody.parse(req.body))
     res.json(await registrations.ticketPage(db, param(req, 'token')))
   })
 
-  api.delete('/registrations/:token/payments/:ref', limit(600, 10), async (req, res) => {
+  api.delete('/registrations/:token/payments/:ref', limit(1500, 10), async (req, res) => {
     await registrations.removePayment(db, param(req, 'token'), param(req, 'ref'))
     res.json(await registrations.ticketPage(db, param(req, 'token')))
   })
@@ -263,7 +266,12 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.json(await events.listEvents(db, userOf(res).id))
   })
 
+  const notBlocked = (user: auth.User) => {
+    if (user.blocked_at) throw new HttpError(403, `This account cannot publish events.${config.operator.email ? ` Write to ${config.operator.email}.` : ''}`)
+  }
+
   my.post('/events', limit(60, 60), async (req, res) => {
+    notBlocked(userOf(res))
     const id = await events.createEvent(db, userOf(res).id, events.eventBody.parse(req.body))
     res.status(201).json({ id })
   })
@@ -292,6 +300,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
   my.post('/events/:id/status', async (req, res) => {
     const { status } = z.object({ status: z.enum(['live', 'closed']) }).parse(req.body)
     const user = userOf(res)
+    if (status === 'live') notBlocked(user)
     if (status === 'live' && mailer.configured && !user.verified_at) throw new HttpError(403, 'Confirm your email first. We sent you a link.')
     await events.setStatus(db, user.id, idOf(req), status)
     res.json(await events.eventForOwner(db, user.id, idOf(req)))
@@ -319,6 +328,14 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
 
   my.post('/events/:id/confirm', async (req, res) => {
     const result = await registrations.confirm(db, config, mailer.configured, userOf(res).id, idOf(req), registrations.confirmBody.parse(req.body))
+    sender.kick()
+    res.json(result)
+  })
+
+  my.post('/events/:id/tickets', async (req, res) => {
+    if (!mailer.configured) throw new HttpError(409, 'This server cannot send email. Send the link on WhatsApp instead.')
+    if (!userOf(res).verified_at) throw new HttpError(403, 'Confirm your email first. We sent you a link.')
+    const result = await registrations.sendTickets(db, config, userOf(res).id, idOf(req), registrations.ticketsBody.parse(req.body))
     sender.kick()
     res.json(result)
   })
@@ -357,12 +374,12 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
   })
 
   const door = express.Router({ mergeParams: true })
-  api.use('/gate/:token', limit(3000, 10), door)
+  api.use('/gate/:token', limit(10_000, 10), door)
   door.get('/', async (req, res) => {
     res.json(await gate.gateInfo(db, param(req, 'token')))
   })
   door.post('/scan', async (req, res) => {
-    res.json(await gate.scan(db, param(req, 'token'), gate.scanBody.parse(req.body).code))
+    res.json(await gate.scan(db, param(req, 'token'), gate.scanBody.parse(req.body)))
   })
   door.get('/people', async (req, res) => {
     res.json(await gate.searchGate(db, param(req, 'token'), String(req.query.q ?? '').slice(0, 80)))
@@ -384,15 +401,15 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     },
     operator,
   )
-  operator.get('/', async (_req, res) => {
-    res.json({ purchases: await passes.listPurchases(db), reports: await passes.listReports(db) })
+  operator.get('/', async (req, res) => {
+    res.json({ purchases: await passes.listPurchases(db), reports: await passes.listReports(db), address: req.ip })
   })
   operator.post('/purchases', async (req, res) => {
     await passes.decidePurchases(db, passes.decideBody.parse(req.body))
     res.json({ ok: true })
   })
   operator.post('/events/:id/block', async (req, res) => {
-    await passes.setBlocked(db, idOf(req), z.object({ blocked: z.boolean() }).parse(req.body).blocked)
+    await passes.setBlocked(db, idOf(req), passes.blockBody.parse(req.body))
     res.json({ ok: true })
   })
   operator.post('/reports/:id/close', async (req, res) => {

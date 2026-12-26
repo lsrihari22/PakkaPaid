@@ -12,7 +12,7 @@ import { ticketEmail } from '../../server/emails.ts'
 import { cleanUp } from '../../server/jobs.ts'
 import { createSender, enqueue, smtpMailer } from '../../server/mail.ts'
 import { qrPng } from '../../server/png.ts'
-import { createTestDb, fakeMailer, liveEvent, organiser, registered, setup } from './helpers.ts'
+import { confirmItem, createTestDb, fakeMailer, listOf, liveEvent, newRef, organiser, registered, setup } from './helpers.ts'
 
 let db: Db
 let drop: () => Promise<void>
@@ -40,13 +40,38 @@ describe('email', () => {
     expect(await one(db, 'select status, body_text from emails')).toEqual({ status: 'sent', body_text: '' })
 
     await enqueue(db, { to: 'b@example.com' }, message)
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 8; i++) {
       failNext(1)
       await db.query(`update emails set next_attempt_at = now() where status = 'queued'`)
       sender.kick()
       await sender.settled()
     }
-    expect(await one(db, `select status, attempts from emails where recipient = 'b@example.com'`)).toEqual({ status: 'failed', attempts: 5 })
+    expect(await one(db, `select status, attempts from emails where recipient = 'b@example.com'`)).toEqual({ status: 'failed', attempts: 8 })
+    await sender.stop()
+  })
+
+  test('an address that does not exist is given up at once', async () => {
+    const { mailer } = fakeMailer()
+    const sender = createSender(db, loadConfig({}), { ...mailer, send: () => Promise.reject(Object.assign(new Error('no such user'), { command: 'RCPT TO', responseCode: 550 })) })
+    await enqueue(db, { to: 'typo@example.com' }, message)
+    sender.kick()
+    await sender.settled()
+    expect(await one(db, `select status, attempts, body_text from emails where recipient = 'typo@example.com'`)).toEqual({ status: 'failed', attempts: 1, body_text: '' })
+    await sender.stop()
+  })
+
+  test('the last tenth of the daily limit is kept for account mails', async () => {
+    await db.query('delete from emails')
+    const { mailer, sent } = fakeMailer()
+    const sender = createSender(db, loadConfig({ MAIL_DAILY_LIMIT: '20' }), mailer)
+    for (let i = 0; i < 25; i++) await enqueue(db, { kind: 'ticket', to: `guest${i}@example.com` }, message)
+    sender.kick()
+    await sender.settled()
+    expect(sent).toHaveLength(18)
+    for (let i = 0; i < 3; i++) await enqueue(db, { to: `owner${i}@example.com` }, message)
+    sender.kick()
+    await sender.settled()
+    expect(sent.slice(18).map((mail) => mail.to)).toEqual(['owner0@example.com', 'owner1@example.com'])
     await sender.stop()
   })
 
@@ -110,15 +135,65 @@ describe('email', () => {
     expect(jsQR(rgba, width, width)?.data).toBe('PAKKA-7K3QXA7K3QXA7K3Q')
   })
 
+  test('a ticket that could not be mailed is shown, and can be sent again', async () => {
+    const { app, sender, sent, failNext } = setup(db)
+    const { agent } = await organiser(app, db)
+    const event = await liveEvent(agent)
+    await registered(app, event, { email: 'guest@example.com' }, newRef())
+    const row = async () => (await listOf(agent, event)).registrations[0]!
+    expect((await row()).mail).toBeNull()
+    failNext(1)
+    await agent.post(`/api/my/events/${event.id}/confirm`).send({ how: 'manual', items: [confirmItem((await row()).id)] }).expect(200)
+    await sender.settled()
+    expect((await row()).mail).toBe('queued')
+    const again = async () => (await agent.post(`/api/my/events/${event.id}/tickets`).send({ ids: [(await row()).id] }).expect(200)).body
+    expect(await again()).toEqual({ mailed: 0 })
+    await db.query(`update emails set status = 'failed' where registration_id = $1`, [(await row()).id])
+    expect((await row()).mail).toBe('failed')
+    expect(await again()).toEqual({ mailed: 1 })
+    await sender.settled()
+    expect((await row()).mail).toBe('sent')
+    expect(sent.filter((mail) => mail.to === 'guest@example.com')).toHaveLength(1)
+  })
+
+  test('nobody can use the tickets to flood an inbox or empty the daily limit', async () => {
+    const { app } = setup(db)
+    const { agent, id } = await organiser(app, db)
+    const event = await liveEvent(agent)
+    const fill = (address: string, count: number) =>
+      db.query(`insert into emails (kind, organiser_id, recipient, subject, body_text, body_html, status) select 'ticket', $1, $2, '', '', '', 'sent' from generate_series(1, $3)`, [id, address, count])
+    await fill('victim@example.com', 30)
+    await registered(app, event, { email: 'victim@example.com' }, newRef())
+    for (let i = 0; i < 3; i++) await registered(app, event, {}, newRef())
+    await fill('others@example.com', 968)
+    const items = (await listOf(agent, event)).registrations.map((r) => confirmItem(r.id))
+    const { body } = await agent.post(`/api/my/events/${event.id}/confirm`).send({ how: 'manual', items }).expect(200)
+    expect(body.confirmed).toHaveLength(4)
+    expect(body.mailed).toBe(2)
+    expect((await db.query(`select 1 from emails where recipient = 'victim@example.com' and status = 'queued'`)).rowCount).toBe(0)
+  })
+
+  test('names people type cannot become links in the mail', () => {
+    const mail = ticketEmail({
+      event: { title: 'Win a phone at www.evil.example', starts_at: new Date('2027-02-10T04:30:00Z'), venue: 'https://evil.example/now', contact: 'help@club.example' }, name: 'evil.example', ticket: 'Entry',
+      quantity: 1, amountPaise: 50_000, code: 'PP7K3QXA', gateCode: 'PAKKA-7K3QXA7K3QXA7K3Q', url: 'https://x.test/r/abc',
+    })
+    for (const text of [mail.subject, mail.text.replace('https://x.test/r/abc', '')]) expect(text).not.toMatch(/evil\.example|https?:|www/)
+    expect(mail.text).toContain('help@club.example')
+  })
+
   test('old registrations are deleted 180 days after the event', async () => {
     const { app } = setup(db)
     const { agent } = await organiser(app, db)
     const [old, recent] = [await liveEvent(agent), await liveEvent(agent)]
     for (const event of [old, recent]) await registered(app, event, {}, undefined)
     await db.query(`update events set starts_at = now() - interval '181 days' where id = $1`, [old.id])
+    await db.query('delete from registrations where event_id <> all($1)', [[old.id, recent.id]])
+    for (const days of [170, 190]) await db.query(`insert into reports (event_title, organiser, organiser_email, reason, closed_at) values ('x', 'x', 'x', $1::int::text, now() - make_interval(days => $1::int))`, [days])
     await cleanUp(db)
     const left = await db.query('select event_id from registrations')
     expect(left.rows).toEqual([{ event_id: recent.id }])
+    expect((await db.query('select reason from reports')).rows).toEqual([{ reason: '170' }])
   })
 })
 

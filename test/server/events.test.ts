@@ -1,7 +1,8 @@
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import type { Db } from '../../server/db.ts'
-import { createTestDb, eventDraft, listOf, liveEvent, organiser, registered, setup, soon } from './helpers.ts'
+import { indiaDay } from '../../shared/dates.ts'
+import { confirmItem, createTestDb, eventDraft, listOf, liveEvent, organiser, registered, setup, soon } from './helpers.ts'
 
 let db: Db
 let drop: () => Promise<void>
@@ -54,15 +55,15 @@ describe('events', () => {
       two.agent.get(`/api/my/events/${event.id}`), two.agent.put(`/api/my/events/${event.id}`).send(eventDraft()), two.agent.delete(`/api/my/events/${event.id}`),
       two.agent.post(`/api/my/events/${event.id}/status`).send({ status: 'closed' }), two.agent.post(`/api/my/events/${event.id}/gate`), two.agent.delete(`/api/my/events/${event.id}/poster`),
       two.agent.get(`/api/my/events/${event.id}/registrations`), two.agent.post(`/api/my/events/${event.id}/change`).send({ action: 'cancel', ids: [target] }),
-      two.agent.post(`/api/my/events/${event.id}/confirm`).send({ how: 'manual', items: [{ id: target, refs: [], paidPaise: null, paidOn: null }] }),
+      two.agent.post(`/api/my/events/${event.id}/confirm`).send({ how: 'manual', items: [confirmItem(target)] }),
       two.agent.post(`/api/my/events/${event.id}/problems`).send({ items: [{ id: target, problem: 'missing', paidPaise: null }] }),
       two.agent.post(`/api/my/events/${event.id}/checks`).send({ coveredTo: null, paymentsRead: 1, summary: {} }), two.agent.post(`/api/my/events/${event.id}/pass`).send({ ref: '634612345678' }),
       two.agent.put(`/api/my/registrations/${target}`).send({ name: 'Hacked', email: 'a@b.co', phone: '9876543210' }), two.agent.get(`/api/my/registrations/${target}/history`),
     ]
     for (const response of await Promise.all(calls)) expect([response.status, response.request.url]).toEqual([404, response.request.url])
     const own = await liveEvent(two.agent)
-    const mixed = await two.agent.post(`/api/my/events/${own.id}/confirm`).send({ how: 'manual', items: [{ id: target, refs: [], paidPaise: null, paidOn: null }] }).expect(200)
-    expect(mixed.body).toEqual({ confirmed: [], waiting: 0 })
+    const mixed = await two.agent.post(`/api/my/events/${own.id}/confirm`).send({ how: 'manual', items: [confirmItem(target)] }).expect(200)
+    expect(mixed.body).toEqual({ confirmed: [], waiting: 0, taken: [], full: [], mailed: 0 })
     expect((await listOf(one.agent, event)).registrations[0]).toMatchObject({ state: 'unpaid', name: registrations[0]!.name })
     await request(app).get(`/api/my/events/${event.id}`).expect(401)
   })
@@ -82,6 +83,22 @@ describe('events', () => {
     expect(done.body.upiChangedAt).not.toBeNull()
     await sender.settled()
     expect(sent.filter((mail) => mail.to === email && mail.text.includes('thief@okbank'))).toHaveLength(1)
+    expect(done.body.earlierUpi).toEqual([{ upiId: 'asha.new@okbank', until: indiaDay() }])
+    const again = await agent.put(`/api/my/events/${event.id}`).send({ ...change, title: 'Robowars 2028' }).expect(200)
+    expect(again.body.earlierUpi).toHaveLength(1)
+  })
+
+  test('an event sent twice is made once, with the last content', async () => {
+    const { app } = setup(db)
+    const { agent } = await organiser(app, db)
+    const other = await organiser(app, db)
+    const key = 'browser-made-key'
+    const ids = (await Promise.all([1, 2, 3].map(() => agent.post('/api/my/events').send(eventDraft({ key })).expect(201)))).map((a) => a.body.id)
+    expect(new Set(ids).size).toBe(1)
+    await agent.post('/api/my/events').send(eventDraft({ key, title: 'Robowars final' })).expect(201)
+    const list = (await agent.get('/api/my/events')).body
+    expect(list.map((e: { title: string }) => e.title)).toEqual(['Robowars final'])
+    expect((await other.agent.post('/api/my/events').send(eventDraft({ key })).expect(201)).body.id).not.toBe(ids[0])
   })
 
   test('a removed ticket type with registrations is kept in the list but not sold', async () => {
@@ -109,6 +126,18 @@ describe('events', () => {
     expect((await agent.delete(`/api/my/events/${event.id}/poster`)).body.poster).toBeNull()
   })
 
+  test('the poster of a draft is private', async () => {
+    const { app } = setup(db)
+    const [{ agent }, stranger] = [await organiser(app, db), await organiser(app, db)]
+    const { id } = (await agent.post('/api/my/events').send(eventDraft()).expect(201)).body
+    const { poster } = (await agent.put(`/api/my/events/${id}/poster`).set('Content-Type', 'image/png').send(PNG).expect(200)).body
+    expect((await agent.get(poster).expect(200)).headers['cache-control']).toBe('private, no-store')
+    await stranger.agent.get(poster).expect(404)
+    await request(app).get(poster).expect(404)
+    await agent.post(`/api/my/events/${id}/status`).send({ status: 'live' }).expect(200)
+    expect((await request(app).get(poster).expect(200)).headers['cache-control']).toContain('immutable')
+  })
+
   test('registration closes at the chosen time, by hand, and after the event', async () => {
     const { app } = setup(db)
     const { agent } = await organiser(app, db)
@@ -121,8 +150,23 @@ describe('events', () => {
     await db.query('update events set starts_at = $2 where id = $1', [event.id, soon(3)])
     await agent.post(`/api/my/events/${event.id}/status`).send({ status: 'closed' }).expect(200)
     expect(await state()).toBe('closed')
+    await agent.post(`/api/my/events/${event.id}/status`).send({ status: 'live' }).expect(200)
+    expect(await state()).toBeNull()
     await agent.delete(`/api/my/events/${event.id}`).expect(200)
     await request(app).get(`/api/events/${event.slug}`).expect(404)
+  })
+
+  test('opening registration again says what is in the way', async () => {
+    const { app } = setup(db)
+    const { agent } = await organiser(app, db)
+    const event = await liveEvent(agent)
+    const open = () => agent.post(`/api/my/events/${event.id}/status`).send({ status: 'live' })
+    await agent.post(`/api/my/events/${event.id}/status`).send({ status: 'closed' }).expect(200)
+    await db.query('update events set closes_at = now() - interval $$1 minute$$ where id = $1', [event.id])
+    expect((await open().expect(409)).body.error).toMatch(/closing time .* has passed/)
+    await db.query('update events set closes_at = null, starts_at = now() - interval $$2 days$$ where id = $1', [event.id])
+    expect((await open().expect(409)).body.error).toMatch(/day of this event has passed/)
+    expect((await agent.get('/api/my/events')).body[0].closed).toBe('over')
   })
 
   test('a reported page can be taken down and put back', async () => {
@@ -142,5 +186,39 @@ describe('events', () => {
     await boss.agent.post(`/api/operator/events/${event.id}/block`).send({ blocked: false }).expect(200)
     await request(app).get(`/api/events/${event.slug}`).expect(200)
     expect(id).not.toBe(boss.id)
+  })
+
+  test('a blocked organiser cannot go on with another event, and unsent mail is stopped', async () => {
+    const { app } = setup(db, { env: { OPERATOR_EMAIL: 'help@pakkapaid.test' } })
+    const { agent, id } = await organiser(app, db)
+    const boss = await organiser(app, db)
+    await db.query('update users set is_operator = true where id = $1', [boss.id])
+    const [reported, second] = [await liveEvent(agent), await liveEvent(agent)]
+    await registered(app, second)
+    const [row] = (await listOf(agent, second)).registrations
+    await db.query(`insert into emails (kind, registration_id, recipient, subject, body_text, body_html, next_attempt_at) values ('ticket', $1, 'x@example.com', 's', 't', 'h', now() + interval '1 hour')`, [row!.id])
+    const block = (body: Record<string, unknown>) => boss.agent.post(`/api/operator/events/${reported.id}/block`).send(body).expect(200)
+    await block({ blocked: true, account: true })
+    for (const event of [reported, second]) await request(app).get(`/api/events/${event.slug}`).expect(410)
+    expect((await agent.post('/api/my/events').send(eventDraft()).expect(403)).body.error).toContain('help@pakkapaid.test')
+    await agent.post(`/api/my/events/${second.id}/confirm`).send({ how: 'manual', items: [confirmItem(row!.id)] }).expect(403)
+    await agent.post(`/api/my/events/${second.id}/tickets`).send({ ids: [row!.id] }).expect(403)
+    expect((await db.query('select status, body_text from emails where registration_id = $1', [row!.id])).rows).toEqual([{ status: 'failed', body_text: '' }])
+    await block({ blocked: false, account: true })
+    expect((await db.query('select blocked_at from users where id = $1', [id])).rows).toEqual([{ blocked_at: null }])
+    await agent.post(`/api/my/events/${second.id}/confirm`).send({ how: 'manual', items: [confirmItem(row!.id)] }).expect(200)
+  })
+
+  test('a report outlives the event it is about', async () => {
+    const { app } = setup(db)
+    const { agent, email } = await organiser(app, db)
+    const boss = await organiser(app, db)
+    await db.query('update users set is_operator = true where id = $1', [boss.id])
+    const event = await liveEvent(agent, { title: 'Fake fest' })
+    await request(app).post(`/api/events/${event.slug}/report`).send({ reason: 'They took my money' }).expect(200)
+    await agent.delete(`/api/my/events/${event.id}`).expect(200)
+    const { reports, address } = (await boss.agent.get('/api/operator')).body
+    expect(reports[0]).toMatchObject({ eventId: null, slug: null, title: 'Fake fest', organiser: 'Robotics Club', email, reason: 'They took my money', blocked: false, accountBlocked: false })
+    expect(address).toMatch(/127\.0\.0\.1|::1/)
   })
 })

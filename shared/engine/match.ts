@@ -112,7 +112,7 @@ function daysEarly(claim: Claim, rows: Row[]) {
   return days > 7 ? days : null
 }
 
-class Groups {
+export class Groups {
   private parent = new Map<string, string>()
   find(key: string): string {
     const parent = this.parent.get(key)

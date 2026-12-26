@@ -11,6 +11,8 @@ export async function serve(deps: Deps) {
   if (applied.length) console.log(`Database updated: ${applied.join(', ')}`)
   const { app, sender } = createApp(deps)
   const server = createServer(app)
+  server.keepAliveTimeout = 75_000
+  server.headersTimeout = 80_000
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(config.port, config.host, () => {

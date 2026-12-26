@@ -8,6 +8,7 @@ export interface User {
   password_hash: string
   verified_at: Date | null
   is_operator: boolean
+  blocked_at: Date | null
 }
 
 export const newToken = (bytes = 32) => randomBytes(bytes).toString('base64url')

@@ -39,15 +39,19 @@ export function smtpMailer(config: Config): Mailer {
 
 export interface Envelope {
   to: string
+  kind?: 'account' | 'links' | 'ticket' | 'problem'
   registrationId?: number
+  organiserId?: number
   replyTo?: string
-  fromName?: string
 }
 
 export function enqueue(db: Queryable, envelope: Envelope, message: Message) {
   return db.query(
-    `insert into emails (registration_id, recipient, reply_to, from_name, subject, body_text, body_html, qr) values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [envelope.registrationId ?? null, envelope.to, envelope.replyTo ?? '', envelope.fromName ?? '', message.subject, message.text, message.html, message.qr ?? null],
+    `insert into emails (kind, registration_id, organiser_id, recipient, reply_to, subject, body_text, body_html, qr) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [
+      envelope.kind ?? 'account', envelope.registrationId ?? null, envelope.organiserId ?? null, envelope.to, envelope.replyTo ?? '',
+      message.subject, message.text, message.html, message.qr ?? null,
+    ],
   )
 }
 
@@ -55,7 +59,6 @@ interface Queued {
   id: number
   recipient: string
   reply_to: string
-  from_name: string
   subject: string
   body_text: string
   body_html: string
@@ -63,7 +66,8 @@ interface Queued {
   attempts: number
 }
 
-const RETRY_MINUTES = [1, 5, 30, 120]
+const RETRY_MINUTES = [1, 5, 30, 120, 360, 720, 1440]
+const KEPT_FOR_ACCOUNTS = 0.1
 const LONGEST_WAIT = 6 * 3600_000
 
 export function createSender(db: Db, config: Config, mailer: Mailer) {
@@ -79,34 +83,37 @@ export function createSender(db: Db, config: Config, mailer: Mailer) {
     timer.unref()
   }
 
-  async function limitedUntil() {
-    if (!config.mailDailyLimit) return null
-    const row = await one<{ sent: number; until: Date | null }>(
+  async function allowance() {
+    const limit = config.mailDailyLimit
+    if (!limit) return { any: true, people: true, until: null }
+    const { sent, until } = (await one<{ sent: number; until: Date | null }>(
       db,
       `select count(*) as sent, min(sent_at) + interval '24 hours' as until from emails where status = 'sent' and sent_at > now() - interval '24 hours'`,
-    )
-    return row && row.sent >= config.mailDailyLimit ? row.until : null
+    ))!
+    return { any: sent < limit, people: sent < limit - Math.ceil(limit * KEPT_FOR_ACCOUNTS), until }
   }
 
   async function flush() {
     while (!stopping) {
-      const until = await limitedUntil()
-      if (until) return wakeAt(until)
+      const { any, people, until } = await allowance()
+      if (!any) return wakeAt(until)
       const mail = await one<Queued>(
         db,
         `update emails set attempts = attempts + 1, next_attempt_at = now() + interval '10 minutes'
          where id = (
-           select id from emails where status = 'queued' and next_attempt_at <= now()
-           order by registration_id is not null, next_attempt_at, id limit 1 for update skip locked
+           select id from emails where status = 'queued' and next_attempt_at <= now() and ($1 or kind = 'account')
+           order by kind <> 'account', next_attempt_at, id limit 1 for update skip locked
          ) returning *`,
+        [people],
       )
       if (!mail) {
-        const next = await one<{ at: Date | null }>(db, `select min(next_attempt_at) as at from emails where status = 'queued'`)
-        return wakeAt(next?.at)
+        const next = await one<{ at: Date | null }>(db, `select min(next_attempt_at) as at from emails where status = 'queued' and ($1 or kind = 'account')`, [people])
+        const times = [next?.at, people ? null : until].flatMap((at) => (at ? [at.getTime()] : []))
+        return wakeAt(times.length ? new Date(Math.min(...times)) : null)
       }
       try {
         await mailer.send({
-          from: { name: mail.from_name ? `${mail.from_name} via PakkaPaid` : 'PakkaPaid', address: mailer.address },
+          from: { name: 'PakkaPaid', address: mailer.address },
           to: mail.recipient,
           replyTo: mail.reply_to || undefined,
           subject: mail.subject,
@@ -116,8 +123,10 @@ export function createSender(db: Db, config: Config, mailer: Mailer) {
         })
         await db.query(`update emails set status = 'sent', sent_at = now(), body_text = '', body_html = '', qr = null where id = $1`, [mail.id])
       } catch (error) {
-        const wait = RETRY_MINUTES[mail.attempts - 1]
-        console.error(`Email ${mail.id} failed (attempt ${mail.attempts}): ${(error as Error).message}`)
+        const { command, responseCode, message } = error as Error & { command?: string; responseCode?: number }
+        const refused = command === 'RCPT TO' && (responseCode ?? 0) >= 500
+        const wait = refused ? undefined : RETRY_MINUTES[mail.attempts - 1]
+        console.error(`Email ${mail.id} failed (attempt ${mail.attempts}): ${message}`)
         if (wait === undefined) {
           await db.query(`update emails set status = 'failed', body_text = '', body_html = '', qr = null where id = $1`, [mail.id])
         } else {

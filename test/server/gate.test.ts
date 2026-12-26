@@ -48,6 +48,29 @@ describe('the gate', () => {
     expect(answers.map((a) => a.status).sort()).toEqual([200, 409, 409])
   })
 
+  test('a repeated request after a lost answer lets the same person in, not a second one', async () => {
+    const { app } = setup(db)
+    const { agent } = await organiser(app, db)
+    const event = await liveEvent(agent)
+    const tokens = [await registered(app, event), await registered(app, event, { quantity: 4 })]
+    await confirmAll(agent, event)
+    const [single, group] = await Promise.all(tokens.map((token) => pageOf(app, token)))
+    const gate = `/api/gate/${event.gateToken}`
+    const scan = async (attempt: string) => (await request(app).post(`${gate}/scan`).send({ code: single!.gateCode, attempt }).expect(200)).body.result
+    expect(await Promise.all([scan('phone-1-try-1'), scan('phone-1-try-1'), scan('phone-1-try-1')])).toEqual(['in', 'in', 'in'])
+    expect(await scan('phone-2-try-1')).toBe('already')
+    expect(await scan('phone-1-try-2')).toBe('already')
+
+    const { person } = (await request(app).post(`${gate}/scan`).send({ code: group!.gateCode, attempt: 'phone-1-try-3' })).body
+    expect(person).toMatchObject({ quantity: 4, entered: 0 })
+    const send = async (path: string, count: number, attempt: string) => (await request(app).post(`${gate}/${path}`).send({ id: person.id, count, attempt }).expect(200)).body.entered
+    expect(await Promise.all([send('enter', 2, 'phone-1-try-4'), send('enter', 2, 'phone-1-try-4')])).toEqual([2, 2])
+    expect(await send('enter', 1, 'phone-1-try-5')).toBe(3)
+    expect(await send('undo', 1, 'phone-1-try-6')).toBe(2)
+    expect(await send('undo', 1, 'phone-1-try-6')).toBe(2)
+    expect((await request(app).get(gate)).body).toMatchObject({ entered: 3, expected: 5 })
+  })
+
   test('unpaid, cancelled, unknown and foreign tickets are refused with the reason', async () => {
     const { app } = setup(db)
     const { agent } = await organiser(app, db)
@@ -74,7 +97,8 @@ describe('the gate', () => {
     await registered(app, event, { name: 'Imran Khan' })
     const search = async (q: string) => (await request(app).get(`/api/gate/${event.gateToken}/people`).query({ q })).body
     const [row] = (await listOf(agent, event)).registrations
-    for (const q of ['priya', '12345', row!.code.toLowerCase(), '100%']) expect((await search(q)).map((p: { name: string }) => p.name), q).toEqual(['Priya 100% Sharma'])
+    for (const q of ['priya', '2345', '90000 12345', row!.code.toLowerCase(), '100%']) expect((await search(q)).map((p: { name: string }) => p.name), q).toEqual(['Priya 100% Sharma'])
+    for (const q of ['12345', '0001', '900001', '000123']) expect(await search(q), q).toEqual([])
     expect(await search('%')).toEqual([])
     expect(await search('__')).toEqual([])
     expect(JSON.stringify(await search('priya'))).not.toMatch(/9000012345|secret/)
