@@ -35,6 +35,7 @@ Not tested. The steps follow how the app is built.
    - Build: `pnpm install --frozen-lockfile && pnpm build`
    - Start: `pnpm start`
    - Health check: `/healthz`
+   - Node version: Render reads `engines` in `package.json`, which allows only Node 22, the version this was tested with
 3. Settings: `DATABASE_URL`, `TRUST_PROXY=1`, and `BASE_URL` if you use your own domain.
 4. Sign up on the site, then run `pnpm operator add you@example.com` with the same `DATABASE_URL`.
 

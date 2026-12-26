@@ -5,7 +5,7 @@ import { readForm, toClaims, type FormColumns, type FormSheet } from '../../../s
 import { parseCsv, toCsv } from '../../../shared/engine/csv.ts'
 import { FileProblem, readGrids } from '../../../shared/engine/files.ts'
 import { match } from '../../../shared/engine/match.ts'
-import { parseAmount } from '../../../shared/engine/money.ts'
+import { parseAmount, plainRupees } from '../../../shared/engine/money.ts'
 import { readGrid, type Statement } from '../../../shared/engine/statement.ts'
 import { explain, LABELS } from '../../../shared/engine/words.ts'
 import { saveFile } from '../api.ts'
@@ -20,6 +20,7 @@ export function CheckForm() {
   const [sheet, setSheet] = useState<(FormSheet & { file: string }) | null>(null)
   const [columns, setColumns] = useState<FormColumns | null>(null)
   const [everyone, setEveryone] = useState('')
+  const [prices, setPrices] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [statement, setStatement] = useState<Statement | null>(null)
   const [isSample, setIsSample] = useState(false)
@@ -31,6 +32,7 @@ export function CheckForm() {
     setError('')
     setSheet({ ...read, file })
     setColumns(read.guess)
+    setPrices({})
   }
 
   const openFile = async ([file]: File[]) => {
@@ -52,10 +54,11 @@ export function CheckForm() {
   }
 
   const samePaise = parseAmount(everyone)?.paise ?? null
-  const claims = useMemo(() => (sheet && columns ? toClaims(sheet, columns, samePaise, today) : null), [sheet, columns, samePaise, today])
+  const fixed = useMemo(() => Object.fromEntries(Object.entries(prices).map(([text, value]) => [text, parseAmount(value)?.paise ?? null])), [prices])
+  const claims = useMemo(() => (sheet && columns ? toClaims(sheet, columns, samePaise, today, fixed) : null), [sheet, columns, samePaise, today, fixed])
   const ready = claims !== null && claims.claims.length > 0 && columns!.ref >= 0
   const outcome = useMemo(() => (ready && statement ? match(claims.claims, statement, [], today) : null), [ready, claims, statement, today])
-  const prices = [...new Set(claims?.claims.map((claim) => claim.due) ?? [])]
+  const dues = [...new Set(claims?.claims.map((claim) => claim.due) ?? [])]
 
   const download = () => {
     const byId = new Map(claims!.claims.map((claim) => [claim.id, claim]))
@@ -97,6 +100,19 @@ export function CheckForm() {
               {columns!.amount < 0 && <Field label="Fee per person" inputMode="decimal" placeholder="500" value={everyone} onChange={(e) => setEveryone(e.target.value)} hint="In rupees" />}
             </div>
             {columns!.amount >= 0 && claims!.noAmount > 0 && <p className="warning">{claims!.noAmount} {claims!.noAmount === 1 ? 'answer has' : 'answers have'} no amount in this column and {claims!.noAmount === 1 ? 'is' : 'are'} left out.</p>}
+            {claims!.unsure.length > 0 && (
+              <>
+                <p className="warning">Some answers contain more than one amount. Check what each one costs.</p>
+                <div className="fields two">
+                  {claims!.unsure.slice(0, 20).map(({ text, paise, count }) => (
+                    <Field
+                      key={text} label={`${text.slice(0, 80)}, ${count} ${count === 1 ? 'answer' : 'answers'}`} inputMode="decimal"
+                      value={prices[text] ?? (paise ? plainRupees(paise).replace(/\.00$/, '') : '')} onChange={(e) => setPrices({ ...prices, [text]: e.target.value })}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
             {claims!.repeated > 0 && <p className="quiet">{claims!.repeated} repeated {claims!.repeated === 1 ? 'answer was' : 'answers were'} counted once.</p>}
           </>
         )}
@@ -112,7 +128,7 @@ export function CheckForm() {
       {statement && sheet && !ready && <p className="notice" role="status">{columns!.ref < 0 ? 'Choose the column with the payment numbers.' : 'Type the fee per person to see the result.'}</p>}
       {outcome && (
         <>
-          <Results claims={claims!.claims} outcome={outcome} statement={statement!} prices={prices} about={(claim) => claim.contact && <span className="quiet">{claim.contact}</span>} />
+          <Results claims={claims!.claims} outcome={outcome} statement={statement!} prices={dues} about={(claim) => claim.contact && <span className="quiet">{claim.contact}</span>} />
           <div className="actions">
             <button type="button" className="button primary" onClick={download}>Download the result (CSV)</button>
           </div>

@@ -19,7 +19,11 @@ export function Operator() {
     () => (data?.purchases ?? []).filter((p) => p.state !== 'rejected').map((p) => ({ id: String(p.id), name: p.organiser, due: p.amountPaise, refs: [p.ref], settled: p.state === 'verified', on: indiaDay(p.createdAt) })),
     [data],
   )
-  const outcome = useMemo(() => (statement ? match(claims, statement, [], today) : null), [claims, statement, today])
+  const outcome = useMemo(() => {
+    if (!statement) return null
+    const found = match(claims, statement, [], today)
+    return { ...found, results: found.results.map((result) => ({ ...result, otherName: false })) }
+  }, [claims, statement, today])
   if (error && !data) return <Shell><Problem error={error} retry={reload} /></Shell>
   if (!data) return <Shell><Loading /></Shell>
   const decide = (ids: string[], state: 'verified' | 'rejected') => run(async () => (await api('/operator/purchases', 'POST', { ids: ids.map(Number), state }), await reload()))
@@ -49,7 +53,7 @@ export function Operator() {
                 <span>{rupees(p.amountPaise)}</span>
                 <Chip tone={p.state === 'verified' ? 'good' : p.state === 'rejected' ? 'bad' : 'wait'}>{p.state === 'claimed' ? 'To verify' : p.state === 'verified' ? 'Verified' : 'Refused'}</Chip>
               </div>
-              <p>{p.eventTitle}, {p.email}, <span className="number">{groupDigits(p.ref)}</span>, {shortDate(p.createdAt)}</p>
+              <p>{[p.eventTitle, p.email].filter(Boolean).join(', ')}, <span className="number">{groupDigits(p.ref)}</span>, {shortDate(p.createdAt)}</p>
               {p.state === 'claimed' && (
                 <div className="acts">
                   <button type="button" className="button small" disabled={busy} onClick={() => decide([String(p.id)], 'verified')}>Verify</button>

@@ -1,6 +1,6 @@
-import { detectOrder, findDate, type FoundDate, type Order } from './dates.ts'
+import { addDays, daysBetween, detectOrder, findDate, type FoundDate, type Order } from './dates.ts'
 import { looksLikeMoney, parseAmount, type Amount, type Side } from './money.ts'
-import { extractRefs } from './refs.ts'
+import { daysApart, extractRefs } from './refs.ts'
 
 export type Grid = string[][]
 
@@ -15,14 +15,22 @@ export interface Row {
   balance: number | null
 }
 
+export interface Span {
+  from: string
+  to: string
+}
+
 export interface Statement {
   rows: Row[]
   from: string | null
   to: string | null
   coveredTo: string | null
+  complete?: Span[]
   sidesKnown: boolean
   balance: { checked: number; ok: number }
   unread: number
+  unreadRefs?: string[]
+  unsure?: boolean
 }
 
 type Role = 'date' | 'valueDate' | 'credit' | 'debit' | 'amount' | 'side' | 'balance' | 'status' | 'text'
@@ -97,6 +105,8 @@ function findHeader(grid: Grid) {
   return best
 }
 
+export const hasHeader = (grid: Grid) => findHeader(grid) !== null
+
 const RECEIVED = /\b(received from|credited|credit|cr|deposit|money received|dep tfr|by transfer|neft cr|imps cr)\b/i
 const SENT = /\b(paid to|sent to|debited|debit|dr|withdrawal|money sent|wdl tfr|to transfer)\b/i
 const FAILED = /\b(fail\w*|declin\w*|pending|cancel\w*|expired|reject\w*|reversed|refunded|initiated)\b/i
@@ -113,34 +123,35 @@ function sideFromWords(text: string): Side | 'unknown' {
 
 const NOISE = new Set(
   `upi upiar upiab cr dr by to transfer tfr dep wdl payment from phone sent using paid via received p2a p2m p2v mob neft imps
-   rtgs bank banks state india hdfc icici axis kotak sbin sbi utib icic barb punb cnrb ubin yesb idfb indb fdrl kkbk pnb
+   rtgs in out bank banks state india hdfc icici axis kotak sbin sbi utib icic barb punb cnrb ubin yesb idfb indb fdrl kkbk pnb
    canara union baroda ltd limited gpay phonepe paytm bhim cred amazon pay india no na ref utr rrn txn id transaction trf
    merchant collect intent credited debited credit debit account ac of the`.split(/\s+/),
 )
 
 const NAMED = /\b(?:received from|paid to|sent to|transferred (?:to|from))\s*:?\s+([^\n/|]+)/i
+const UPI_ID = /(?:\d+-\d{1,3}|[\w.]+)@[a-z][a-z0-9]*/i
+
+const pieces = (text: string) => text.split(/[/|:()]|\s-\s|-(?=[A-Za-z])|(?<=[A-Za-z])-/).map((part) => part.replace(/\s+/g, ' ').trim())
+
+function looksLikeName(part: string) {
+  if (/[@\d]/.test(part) || !/[a-z]{3}/i.test(part)) return false
+  const words = part.split(' ').map((word) => word.toLowerCase().replace(/[^a-z]/g, ''))
+  const noise = words.filter((word) => NOISE.has(word)).length
+  const useful = words.filter((word) => word.length >= 3 && !NOISE.has(word)).length
+  return useful > 0 && useful >= noise
+}
 
 export function guessPayer(raw: string): string {
   const named = NAMED.exec(raw)?.[1]!.split(/\s+(?=(?:upi|utr|ref|txn|transaction|on|via|using)\b)|\s*\d/i)[0]!.trim()
   if (named && /[a-z]{2}/i.test(named)) return named.slice(0, 60)
   const text = raw.replace(/\n/g, ' ')
-  const parts = text
-    .split(/[/|\n]|\s-\s|-(?=[A-Za-z])|(?<=[A-Za-z])-/)
-    .map((part) => part.replace(/\s+/g, ' ').trim())
-  let best = ''
-  for (const part of parts) {
-    if (/[@\d]/.test(part) || !/[a-z]{3}/i.test(part)) continue
-    const words = part.split(' ').map((word) => word.toLowerCase().replace(/[^a-z]/g, ''))
-    const noise = words.filter((word) => NOISE.has(word)).length
-    const useful = words.filter((word) => word.length >= 3 && !NOISE.has(word)).length
-    if (useful && useful >= noise) {
-      best = part
-      break
-    }
-  }
-  return (best || (/[\w.-]+@[a-z][a-z0-9]*/i.exec(text)?.[0] ?? '')).slice(0, 60)
+  const id = text.search(/@\s?[a-z]/i)
+  const owner = /@\s?[a-z][a-z0-9\s]*\(([^)]*)/i.exec(text)?.[1] ?? ''
+  const parts = id < 0 ? pieces(text) : [...pieces(owner), ...pieces(text.slice(0, id)).slice(0, -1)]
+  return (parts.find(looksLikeName) ?? UPI_ID.exec(raw.replace(/\n/g, ''))?.[0] ?? '').slice(0, 60)
 }
 
+const letters = (text: string) => text.toUpperCase().replace(/[^A-Z0-9]/g, '')
 const spaced = (text: string) => text.replace(/\s+/g, ' ').trim()
 const joined = (text: string) => text.replace(/\s*\n\s*/g, '')
 
@@ -159,8 +170,9 @@ function toRow(draft: Draft, id: number): Row {
     for (const ref of extractRefs(spaced(cell))) refs.add(ref)
     for (const ref of extractRefs(joined(cell))) refs.add(ref)
   }
+  const near = [...refs].filter((ref) => daysApart(ref, draft.date) <= 3)
   const text = cells.map(spaced).join(' | ')
-  return { id, date: draft.date, side: draft.side, paise: draft.paise, refs: [...refs], text, payer: guessPayer(cells.join(' | ')), balance: draft.balance }
+  return { id, date: draft.date, side: draft.side, paise: draft.paise, refs: near.length ? near : [...refs], text, payer: guessPayer(cells.join(' | ')), balance: draft.balance }
 }
 
 function readTable(grid: Grid, header: { index: number; columns: Columns }, today: string) {
@@ -173,6 +185,11 @@ function readTable(grid: Grid, header: { index: number; columns: Columns }, toda
   let open = false
   let closed = false
   let unread = 0
+  const unreadRefs: string[] = []
+  const skip = (cells: string[]) => {
+    unread++
+    unreadRefs.push(...cells.flatMap((value) => extractRefs(spaced(value))))
+  }
 
   for (const cells of body) {
     const filled = cells.filter((c) => c.trim())
@@ -190,7 +207,7 @@ function readTable(grid: Grid, header: { index: number; columns: Columns }, toda
         open = false
         closed = true
       } else if (money) {
-        if (!closed) unread++
+        if (!closed) skip(cells)
         open = false
       } else if (open) {
         const last = drafts.at(-1)!
@@ -216,13 +233,13 @@ function readTable(grid: Grid, header: { index: number; columns: Columns }, toda
       if (amount?.paise) {
         const mark = cell(cells, columns.side)
         paise = amount.paise
-        side = amount.side ?? (/^\W*(cr|credit|c)\b/i.test(mark) ? 'credit' : /^\W*(dr|debit|d)\b/i.test(mark) ? 'debit' : sideFromWords(words))
+        side = amount.side ?? (/^\W*(cr|credit|c)\b/i.test(mark) ? 'credit' : /^\W*(dr|debit|d)\b|refund|revers|charge ?back/i.test(mark) ? 'debit' : sideFromWords(words))
       }
     }
     open = true
     if (!paise) {
       open = false
-      if (/\d{12}/.test(words)) unread++
+      if (/\d{12}/.test(words)) skip(cells)
       continue
     }
     if (FAILED.test(cell(cells, columns.status))) {
@@ -231,12 +248,13 @@ function readTable(grid: Grid, header: { index: number; columns: Columns }, toda
     }
     drafts.push({ date: date.iso, side, paise, balance: parseAmount(cell(cells, columns.balance))?.paise ?? null, cells: texts })
   }
-  return { drafts, unread }
+  return { drafts, unread, unreadRefs }
 }
 
 function readLoose(grid: Grid, today: string) {
   const drafts: Draft[] = []
   let unread = 0
+  const unreadRefs: string[] = []
   for (const cells of grid) {
     const values = cells.map((c) => c.trim()).filter(Boolean)
     if (!values.length || CLOSING.test(values.join(' '))) continue
@@ -264,13 +282,14 @@ function readLoose(grid: Grid, today: string) {
     const [amount] = amounts
     if (!amount) {
       if (refs.length) unread++
+      unreadRefs.push(...refs)
       continue
     }
     if (!refs.length && !date) continue
     const balance = amounts.length > 1 ? amounts.at(-1)!.paise : null
     drafts.push({ date, side: amount.side ?? sideFromWords(words), paise: amount.paise, balance, cells: rest })
   }
-  return { drafts, unread }
+  return { drafts, unread, unreadRefs }
 }
 
 function checkBalances(rows: Draft[]) {
@@ -294,70 +313,157 @@ function checkBalances(rows: Draft[]) {
   }
   const forward = run(1)
   const backward = run(-1)
-  const best = backward.ok > forward.ok ? backward : forward
+  const [first, last] = [rows.find((row) => row.date)?.date ?? '', rows.findLast((row) => row.date)?.date ?? '']
+  const changed = (way: typeof forward) => way.fixes.filter(([row]) => row.side !== 'unknown').length
+  const newestFirst = backward.ok - forward.ok || first.localeCompare(last) || changed(forward) - changed(backward)
+  const best = newestFirst > 0 ? backward : forward
   if (best.ok >= best.checked * 0.6) for (const [row, side] of best.fixes) row.side = side
   return { checked: best.checked, ok: best.ok }
 }
 
-function coveredUntil(preamble: Grid, today: string) {
+function datesIn(line: string, today: string) {
+  const dates: string[] = []
+  for (let i = 0; i < line.length; i++) {
+    if (!/[\da-z]/i.test(line[i]!) || /[\da-z]/i.test(line[i - 1] ?? '')) continue
+    const found = findDate(line.slice(i), today)
+    if (!found || found.partial) continue
+    dates.push(found.iso)
+    i += found.length - 1
+  }
+  return dates
+}
+
+function periodOf(preamble: Grid, today: string) {
   let end: string | null = null
+  const starts: string[] = []
   for (const cells of preamble) {
     const line = cells.map(spaced).filter(Boolean).join(' ')
     const labelled = /\b(?:end date|to date|date to)\b\W*(.*)$/i.exec(line)
     const range = /\b(?:to|till|until|upto|up to)\b\s*:?\s*(.*)$/i.exec(line.replace(/^.*?\b(from|period|between|statement)\b/i, ''))
+    const between = /\bbetween\b.*?\band\b\s*(.*)$/i.exec(line)
     const dash = /\d{2}\s*[-–—]\s+([\da-z].*)$/i.exec(line)
-    for (const tail of [labelled?.[1], range?.[1], dash?.[1]]) {
+    const start = /\b(?:start date|from date|date from|from)\b\W*(.*)$/i.exec(line)
+    const begun = start ? findDate(start[1]!, today) : null
+    if (begun && !begun.partial) starts.push(begun.iso)
+    for (const tail of [labelled?.[1], range?.[1], between?.[1], dash?.[1]]) {
       const date = tail ? findDate(tail, today) : null
       if (!date) continue
       if (!date.partial && date.iso <= today && (!end || date.iso > end)) end = date.iso
+      const dates = datesIn(line, today)
+      const before = date.partial ? undefined : dates[dates.lastIndexOf(date.iso) - 1]
+      if (before) starts.push(before)
       break
     }
   }
-  return end
+  return { starts, end }
 }
 
-export function readGrid(grid: Grid, today: string): Statement {
+function withoutRepeats(drafts: Draft[]) {
+  const seen = new Set<string>()
+  return drafts.filter((draft) => {
+    const text = letters(draft.cells.join(' '))
+    if (draft.balance === null && !/\d{12}/.test(text)) return true
+    const key = [draft.date, draft.side, draft.paise, draft.balance, text].join('~')
+    return !seen.has(key) && seen.add(key)
+  })
+}
+
+function withoutConstants(rows: Row[]) {
+  const times = new Map<string, number>()
+  for (const ref of rows.flatMap((row) => row.refs)) times.set(ref, (times.get(ref) ?? 0) + 1)
+  return rows.map((row) => ({ ...row, refs: row.refs.filter((ref) => times.get(ref)! < 3) }))
+}
+
+export function readGrid(grid: Grid, today: string, unsure = false): Statement {
   const header = findHeader(grid)
-  const { drafts, unread } = header ? readTable(grid, header, today) : readLoose(grid, today)
+  const { drafts: all, unread, unreadRefs } = header ? readTable(grid, header, today) : readLoose(grid, today)
+  const drafts = withoutRepeats(all)
   const balance = checkBalances(drafts)
-  const rows = drafts.map(toRow)
-  return summarize(rows, unread, balance, header ? coveredUntil(grid.slice(0, header.index), today) : null)
+  const sidesKnown = drafts.some((draft) => draft.side !== 'unknown')
+  if (!drafts.some((draft) => draft.side === 'credit')) for (const draft of drafts) if (draft.side === 'unknown') draft.side = 'credit'
+  const rows = withoutConstants(drafts.map(toRow))
+  const { starts, end } = header ? periodOf(grid.slice(0, header.index), today) : { starts: [], end: null }
+  const { from, to } = datesOf(rows)
+  const coveredTo = end && (!to || end > to) ? end : to
+  const start = starts.filter((day) => from && day <= from).sort().at(-1)
+  const complete = from && coveredTo ? [{ from: start ?? addDays(from, 1), to: addDays(coveredTo, -1) }].filter((span) => span.from <= span.to) : []
+  return { rows, from: start ?? from, to, coveredTo, complete, sidesKnown, balance, unread, unreadRefs, unsure }
 }
 
-function summarize(rows: Row[], unread: number, balance: { checked: number; ok: number }, end: string | null): Statement {
+function datesOf(rows: Row[]) {
   const dates = rows.flatMap((row) => (row.date ? [row.date] : [])).sort()
-  const to = dates.at(-1) ?? null
-  const sidesKnown = rows.some((row) => row.side !== 'unknown')
-  return {
-    rows: rows.map((row, id) => ({ ...row, id })),
-    from: dates[0] ?? null,
-    to,
-    coveredTo: end && (!to || end > to) ? end : to,
-    sidesKnown,
-    balance,
-    unread,
-  }
+  return { from: dates[0] ?? null, to: dates.at(-1) ?? null }
 }
 
-const keyOf = (row: Row) => [row.date, row.side, row.paise, row.balance, row.refs.join(','), row.refs.length ? '' : row.text].join('~')
+function joinSpans(spans: Span[]) {
+  const joined: Span[] = []
+  for (const span of [...spans].sort((a, b) => a.from.localeCompare(b.from))) {
+    const last = joined.at(-1)
+    if (last && span.from <= addDays(last.to, 1)) last.to = span.to > last.to ? span.to : last.to
+    else joined.push({ ...span })
+  }
+  return joined
+}
+
+export function longestGap(parts: Statement[]) {
+  const spans = parts.flatMap((part) => (part.from && part.coveredTo ? [{ from: part.from, to: part.coveredTo }] : [])).sort((a, b) => a.from.localeCompare(b.from))
+  let end = spans[0]?.to ?? ''
+  let gap: { from: string; to: string; days: number } | null = null
+  for (const span of spans.slice(1)) {
+    const days = daysBetween(end, span.from) - 1
+    if (days > (gap?.days ?? 7)) gap = { from: addDays(end, 1), to: addDays(span.from, -1), days }
+    if (span.to > end) end = span.to
+  }
+  return gap
+}
+
+function samePayment(a: Row, b: Row) {
+  if (a.paise !== b.paise || (a.side !== b.side && a.side !== 'unknown' && b.side !== 'unknown')) return false
+  if (a.refs.length && b.refs.length) {
+    return a.refs.some((ref) => b.refs.includes(ref)) && (!a.date || !b.date || Math.abs(daysBetween(a.date, b.date)) <= 3)
+  }
+  if (a.date !== b.date) return false
+  return a.balance !== null && b.balance !== null ? a.balance === b.balance : letters(a.text) === letters(b.text)
+}
+
+const joinRows = (a: Row, b: Row): Row => ({
+  ...a,
+  date: a.date ?? b.date,
+  side: a.side === 'unknown' ? b.side : a.side,
+  refs: [...new Set([...a.refs, ...b.refs])],
+  text: a.refs.length && letters(a.text) !== letters(b.text) ? `${a.text} | ${b.text}` : a.text,
+  payer: a.payer || b.payer,
+  balance: a.balance ?? b.balance,
+})
 
 export function mergeStatements(parts: Statement[]): Statement {
   if (parts.length === 1) return parts[0]!
   const rows: Row[] = []
-  const counts = new Map<string, number>()
+  const known = new Map<string, Set<number>>()
+  const places = (row: Row) => [...row.refs, `${row.date}~${row.paise}`]
   for (const part of parts) {
-    const here = new Map<string, number>()
+    const before = rows.length
+    const taken = new Set<number>()
     for (const row of part.rows) {
-      const key = keyOf(row)
-      const n = (here.get(key) ?? 0) + 1
-      here.set(key, n)
-      if (n > (counts.get(key) ?? 0)) {
-        counts.set(key, n)
-        rows.push(row)
-      }
+      const twin = places(row).flatMap((place) => [...(known.get(place) ?? [])]).find((i) => i < before && !taken.has(i) && samePayment(rows[i]!, row))
+      const at = twin ?? rows.length
+      taken.add(at)
+      rows[at] = twin === undefined ? row : joinRows(rows[twin]!, row)
+      for (const place of places(rows[at]!)) known.set(place, (known.get(place) ?? new Set()).add(at))
     }
   }
-  const latest = parts.flatMap((part) => (part.coveredTo ? [part.coveredTo] : [])).sort().at(-1) ?? null
   const total = (pick: (part: Statement) => number) => parts.reduce((sum, part) => sum + pick(part), 0)
-  return summarize(rows, total((p) => p.unread), { checked: total((p) => p.balance.checked), ok: total((p) => p.balance.ok) }, latest)
+  const days = (pick: (part: Statement) => string | null) => parts.flatMap((part) => pick(part) ?? []).sort()
+  return {
+    rows: rows.map((row, id) => ({ ...row, id })),
+    from: days((part) => part.from)[0] ?? null,
+    to: days((part) => part.to).at(-1) ?? null,
+    coveredTo: days((part) => part.coveredTo).at(-1) ?? null,
+    complete: joinSpans(parts.flatMap((part) => part.complete ?? [])),
+    sidesKnown: parts.every((part) => part.sidesKnown),
+    balance: { checked: total((part) => part.balance.checked), ok: total((part) => part.balance.ok) },
+    unread: total((part) => part.unread),
+    unreadRefs: parts.flatMap((part) => part.unreadRefs ?? []),
+    unsure: parts.some((part) => part.unsure),
+  }
 }

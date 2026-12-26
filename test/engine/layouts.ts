@@ -222,3 +222,56 @@ export const PDF_LAYOUTS: PdfLayout[] = [
   { name: 'Paytm statement: dates without a year, signs on amounts', make: paytm, noBalance: true, payer: 'full' },
   { name: 'plain text statement, one string per line', make: plainText },
 ]
+
+const CASH = ['CASH DEPOSIT SELF', 'ATM WDL 0021 MAIN ROAD DHARWAD KARNATAKA BRANCH CASH POINT NEAR BUS STAND', 'NEFT CR-HDFC0000001-ACME EVENTS PRIVATE LIMITED-SPONSOR SHARE FOR THE FEST', 'INTEREST CREDIT', 'ACH D- INSURANCE COMPANY OF INDIA-88812345']
+
+interface Placement {
+  name: string
+  look: Look
+  row: (p: Payment, i: number) => string[]
+}
+
+const PLACEMENTS: Placement[] = [
+  {
+    name: 'number at the end of a long description',
+    row: (p) => [dash(p.date), `UPI/P2A/${p.name}/${p.upiId}/${p.note}/State Bank Of India/${p.ref}`, out(p), inn(p), money(p.balance)],
+    look: {
+      size: 7, before: ['Statement for the period 01-12-2026 to 30-12-2026'],
+      columns: [{ title: 'Date', width: 60 }, { title: 'Particulars', width: 100 }, { title: 'Debit', width: 70, align: 'right' }, { title: 'Credit', width: 70, align: 'right' }, { title: 'Balance', width: 80, align: 'right' }],
+    },
+  },
+  {
+    name: 'name on its own line, one signed amount',
+    row: (p) => [monthFirst(p.date), `${p.name}\nUPI/${p.ref}`, `${received(p) ? '+' : '-'} Rs.${money(p.paise)}`, `Rs.${money(p.balance)}`],
+    look: {
+      size: 9, before: ['Account statement', 'Dec 01, 2026 to Dec 30, 2026'],
+      columns: [{ title: 'Date', width: 90 }, { title: 'Transaction', width: 220 }, { title: 'Amount', width: 90, align: 'right' }, { title: 'Closing balance', width: 100, align: 'right' }],
+    },
+  },
+  {
+    name: 'number in its own column, time under the date',
+    row: (p, i) => [String(i + 1), `${named(p.date)}\n10:22 AM`, `UPI/${p.name}/${p.note}/${p.upiId}`, `UPI-${p.ref}`, out(p), inn(p), money(p.balance)],
+    look: {
+      size: 8, before: ['01 Dec 2026 - 30 Dec 2026'],
+      columns: [
+        { title: '#', width: 20 }, { title: 'Date', width: 62 }, { title: 'Description', width: 120 }, { title: 'Chq/Ref. No.', width: 90 },
+        { title: 'Withdrawal (Dr.)', width: 70, align: 'right' }, { title: 'Deposit (Cr.)', width: 66, align: 'right' }, { title: 'Balance', width: 70, align: 'right' },
+      ],
+    },
+  },
+]
+
+export const PLACED_LAYOUTS = PLACEMENTS.flatMap(({ name, look, row }) =>
+  (['top', 'middle', 'bottom'] as const).flatMap((valign) =>
+    [0, 6].map((gap) => ({
+      name: `${name}, ${valign}, gap ${gap}`,
+      make: (list: Payment[], withoutNumber: (i: number) => boolean) =>
+        tablePdf(list.map((p, i) => {
+          const cells = row(p, i)
+          if (!withoutNumber(i)) return cells
+          const long = cells.reduce((best, cell, at) => (cell.length > cells[best]!.length ? at : best), 0)
+          return cells.map((cell, at) => (at === long ? CASH[i % CASH.length]! : cell.replace(/^UPI-\d{12}$/, '')))
+        }), { ...look, valign, gap }),
+    })),
+  ),
+)

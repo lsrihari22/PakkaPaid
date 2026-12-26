@@ -163,6 +163,44 @@ test('typos, short payments and shared numbers are sorted out with the people', 
   expect(problems).toEqual([])
 })
 
+test('another name, a wrong statement and a cancelled person need a decision', async ({ page }) => {
+  const problems = watch(page)
+  await signup(page)
+  const event = await createEvent(page, 'Quiz night')
+  const [asha, dev, imran] = [refOn(earlier), refOn(earlier), refOn(earlier)]
+  await registerFast(page, event, 'Asha Kulkarni', asha)
+  await registerFast(page, event, 'Dev Mathew', dev)
+  await registerFast(page, event, 'Imran Khan', imran)
+  await page.reload()
+  await page.getByRole('link', { name: 'Check 3 payments' }).click()
+  const file = page.locator('input[type=file]')
+
+  await file.setInputFiles(pdf(await hdfc(withBalance([credit(earlier, refOn(earlier), 'Old Flatmate'), credit(yesterday, refOn(yesterday), 'Room Rent')]))))
+  await expect(page.getByRole('alert')).toContainText('None of these numbers is in this statement')
+  await page.getByRole('button', { name: /^Remove/ }).click()
+
+  const list = withBalance([credit(earlier, asha, 'Asha Kulkarni'), credit(earlier, dev, 'Prakash Jadhav'), credit(earlier, imran, 'Imran Khan')])
+  await file.setInputFiles(pdf(await hdfc(list)))
+  const paid = page.getByRole('region', { name: 'Paid', exact: true })
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(paid.getByRole('listitem').first()).toContainText('Dev Mathew')
+  await expect(row(paid, 'Dev Mathew')).toContainText('from PRAKASH JADHAV. The name does not fit.')
+  await expect(row(paid, 'Dev Mathew').getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', /^https:\/\/wa\.me\/919876501234\?text=.*Whose%20account/)
+  await paid.getByRole('button', { name: 'Confirm 2, leave 1' }).click()
+  await expect(page.getByText('2 people confirmed.')).toBeVisible()
+  await paid.getByRole('button', { name: 'Confirm this person' }).click()
+  await expect(page.getByText('1 person confirmed.')).toBeVisible()
+
+  const devId = (await listOf(page, event)).registrations.find((one) => one.name === 'Dev Mathew')!.id
+  await page.request.post(`/api/my/events/${event.id}/change`, { data: { action: 'cancel', ids: [devId] } })
+  await registerFast(page, event, 'Tanvi Shah', dev)
+  await page.reload()
+  await file.setInputFiles(pdf(await hdfc(list)))
+  const twice = page.getByRole('region', { name: 'Number used twice' })
+  await expect(row(twice, 'Tanvi Shah')).toContainText('It was already used for Dev Mathew, whose registration was cancelled.')
+  expect(problems).toEqual([])
+})
+
 test('the free checker reads a Google Form and a bank file without sending anything', async ({ page, baseURL }) => {
   const problems = watch(page)
   const sent = record(page)

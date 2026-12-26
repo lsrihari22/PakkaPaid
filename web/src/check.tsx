@@ -1,10 +1,10 @@
 import { useRef, useState, type ReactNode } from 'react'
 import { indiaDay, shortDate } from '../../shared/dates.ts'
 import { FileProblem, readStatement } from '../../shared/engine/files.ts'
-import type { Claim, Outcome, Result, Verdict } from '../../shared/engine/match.ts'
+import { doubtful, type Claim, type Outcome, type Result, type Verdict } from '../../shared/engine/match.ts'
 import { rupees } from '../../shared/engine/money.ts'
 import { groupDigits } from '../../shared/engine/refs.ts'
-import { mergeStatements, type Row, type Statement } from '../../shared/engine/statement.ts'
+import { longestGap, mergeStatements, type Row, type Statement } from '../../shared/engine/statement.ts'
 import { explain, LABELS, VERDICTS } from '../../shared/engine/words.ts'
 import { readers } from './readers.ts'
 import { Stamp } from './stamp.tsx'
@@ -84,6 +84,7 @@ export function StatementInput({ onChange }: { onChange: (statement: Statement |
     for (const item of added) await read(item)
   }
 
+  const gap = longestGap(items.flatMap((item) => (item.statement ? [item.statement] : [])))
   return (
     <div className="statement">
       <DropZone
@@ -111,6 +112,7 @@ export function StatementInput({ onChange }: { onChange: (statement: Statement |
           </li>
         ))}
       </ul>
+      {gap && <p className="warning">There is nothing from {shortDate(gap.from)} to {shortDate(gap.to)}. If a statement for these days is missing, add it too.</p>}
       <Paste onAdd={(text) => add([{ name: 'Pasted lines', data: new TextEncoder().encode(text) }])} />
     </div>
   )
@@ -166,6 +168,7 @@ function StatementFacts({ statement }: { statement: Statement }) {
   const withRefs = credits.filter((row) => row.refs.length).length
   const { checked, ok } = statement.balance
   const warnings = [
+    statement.unsure ? 'The lines of this PDF can be read in two ways, so a number may belong to the payment above or below. Use the Excel or CSV version, or compare each person before you confirm.' : '',
     statement.unread ? `${statement.unread} ${statement.unread === 1 ? 'line' : 'lines'} could not be read, so someone who paid may look missing.` : '',
     checked >= 5 && ok < checked * 0.9 ? 'The running balance does not add up everywhere, so some amounts may be wrong. Try the Excel or CSV version of this statement.' : '',
     !statement.sidesKnown ? 'This file does not say which payments came in and which went out. Payments you sent may look like payments you received.' : '',
@@ -186,14 +189,21 @@ export interface PersonClaim extends Claim {
   typed?: string
 }
 
-const TITLES: Record<Verdict, (n: number) => string> = {
+const statementNeeded = (n: number, list: Result[]) => {
+  const only = (outside: Result['outside']) => list.every((result) => result.outside === outside)
+  if (only('after')) return `${n} waiting for a newer statement`
+  return `${n} ${n === 1 ? 'needs' : 'need'} ${only('before') ? 'an older' : 'another'} statement`
+}
+
+const TITLES: Record<Verdict, (n: number, list: Result[]) => string> = {
   paid: (n) => `${n} paid`,
   likely: (n) => `${n} probably paid`,
+  unread: (n) => `${n} in a line that could not be read`,
   reused: (n) => `${n} gave a number that was used twice`,
   short: (n) => `${n} paid less`,
   missing: (n) => `${n} not in the statement`,
   noref: (n) => `${n} without a usable number`,
-  outside: (n) => `${n} waiting for a newer statement`,
+  outside: statementNeeded,
 }
 
 interface ResultsProps<C extends PersonClaim> {
@@ -212,10 +222,16 @@ export function Results<C extends PersonClaim>({ claims, outcome, statement, sho
   const byId = new Map(claims.map((claim) => [claim.id, claim]))
   const nameOf = (id: string) => byId.get(id)?.name ?? 'someone else'
   const list = outcome.results.map((result) => ({ claim: byId.get(result.id)!, result })).filter(({ claim, result }) => shown(claim, result))
-  const groups = VERDICTS.map((verdict) => ({ verdict, list: list.filter(({ result }) => result.verdict === verdict) })).filter((group) => group.list.length)
+  const groups = VERDICTS.map((verdict) => {
+    const members = list.filter(({ result }) => result.verdict === verdict)
+    return { verdict, list: [...members.filter(({ result }) => doubtful(result)), ...members.filter(({ result }) => !doubtful(result))] }
+  }).filter((group) => group.list.length)
   const paid = groups.find((group) => group.verdict === 'paid')
   const settled = claims.filter((claim) => claim.settled).length
   const total = list.filter(({ claim, result }) => counted(claim, result)).length
+  const doubts = paid?.list.filter(({ result }) => doubtful(result)).length ?? 0
+  const missing = list.filter(({ result }) => result.verdict === 'missing').length
+  const nothingFits = missing >= 3 && !list.some(({ result }) => ['paid', 'likely', 'reused', 'short'].includes(result.verdict))
 
   return (
     <section className="results" aria-label="Result">
@@ -229,12 +245,20 @@ export function Results<C extends PersonClaim>({ claims, outcome, statement, sho
         </div>
         {(paid || (settled > 0 && !list.length)) && <Stamp under="पक्का" land size={170} />}
       </div>
+      {nothingFits && (
+        <p className="notice bad" role="alert">
+          <strong>None of these numbers is in this statement.</strong> Before you ask anybody to correct something, check that this is the account that got the fees, and that it covers the right days.
+        </p>
+      )}
       {groups.map(({ verdict, list }) => (
         <section key={verdict} className={`group ${LABELS[verdict].tone}`} aria-label={LABELS[verdict].label}>
           <header>
-            <h3>{TITLES[verdict](list.length)}</h3>
+            <h3>{TITLES[verdict](list.length, list.map(({ result }) => result))}</h3>
             {groupAction?.(verdict, list)}
           </header>
+          {verdict === 'paid' && doubts > 0 && (
+            <p className="quiet">{doubts === 1 ? '1 payment needs a second look, because the name or the date does not fit. It is' : `${doubts} payments need a second look, because the name or the date does not fit. They are`} first in the list. Often a parent or friend paid, but the number can also belong to another payment.</p>
+          )}
           <Rows>
             {list.map(({ claim, result }) => (
               <li key={claim.id}>

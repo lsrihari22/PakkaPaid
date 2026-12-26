@@ -33,13 +33,13 @@ export async function buyPass(db: Db, config: Config, userId: number, eventId: n
 }
 
 export async function listPurchases(db: Queryable): Promise<OperatorPurchase[]> {
-  const rows = await many<{ id: number; name: string; email: string; event_title: string; ref: string; payer_name: string; amount_paise: number; state: OperatorPurchase['state']; created_at: Date }>(
+  const rows = await many<{ id: number; name: string | null; email: string | null; event_title: string; ref: string; payer_name: string; amount_paise: number; state: OperatorPurchase['state']; created_at: Date }>(
     db,
     `select p.id, u.name, u.email, p.event_title, p.ref, p.payer_name, p.amount_paise, p.state, p.created_at
-     from purchases p join users u on u.id = p.user_id order by p.state = 'claimed' desc, p.id desc limit 1000`,
+     from purchases p left join users u on u.id = p.user_id order by p.state = 'claimed' desc, p.id desc limit 1000`,
   )
   return rows.map((p) => ({
-    id: p.id, organiser: p.name, email: p.email, eventTitle: p.event_title, ref: p.ref, payerName: p.payer_name, amountPaise: p.amount_paise, state: p.state,
+    id: p.id, organiser: p.name ?? 'Deleted account', email: p.email ?? '', eventTitle: p.event_title, ref: p.ref, payerName: p.payer_name, amountPaise: p.amount_paise, state: p.state,
     createdAt: p.created_at.toISOString(),
   }))
 }

@@ -83,12 +83,15 @@ const people = Array.from({ length: 64 }, (_, i) => {
 })
 const swap = (ref: string) => ref.replace(/(.)(.)(?=..$)/, (_, a: string, b: string) => (a === b ? `${a}${(Number(b) + 1) % 10}` : b + a))
 const other = (day: string) => upiRef(day, r)
-type Case = { typed?: string; paid?: number; none?: true; day?: string }
+type Case = { typed?: string; paid?: number; none?: true; day?: string; payer?: string }
 const special: Record<number, Case> = {
   6: { typed: swap(people[6]!.ref) },
+  14: { payer: 'PRAKASH JADHAV' },
   17: { typed: swap(people[17]!.ref) },
   22: { typed: people[10]!.ref, none: true },
+  20: { payer: `SURESH ${people[20]!.last.toUpperCase()}` },
   31: { paid: 2_000 },
+  35: { payer: 'GEETA BHAT' },
   38: { typed: other(people[38]!.day), none: true },
   45: { typed: people[41]!.ref, none: true },
   49: { typed: other(people[49]!.day), none: true },
@@ -101,7 +104,7 @@ const special: Record<number, Case> = {
 const bank: Payment[] = []
 const rows: string[][] = []
 for (const [i, person] of people.entries()) {
-  const { typed = person.ref, paid = person.due, none, day = person.day } = special[i] ?? {}
+  const { typed = person.ref, paid = person.due, none, day = person.day, payer = person.name.toUpperCase() } = special[i] ?? {}
   const phone = `98${String(45_012_345 + i * 716_253).padStart(8, '0').slice(0, 8)}`
   const { token } = await visitor<{ token: string }>(`/events/${robowars.slug}/registrations`, 'POST', {
     key: `demo-registration-${i}`, ticketId: robowars.tickets[person.team ? 1 : 0]!.id, quantity: 1, name: person.name, phone,
@@ -113,8 +116,7 @@ for (const [i, person] of people.entries()) {
   await db.query('update payments set created_at = least($2, now()) where registration_id = (select id from registrations where token = $1)', [token, when])
   rows.push([when.replace('T', ' ').slice(0, 16), person.name, phone, person.team ? 'Team of up to 4 - ₹1200' : 'Spectator - ₹200', typed])
   if (!none) {
-    const full = person.name.toUpperCase()
-    bank.push({ date: day, side: 'credit', paise: paid, ref: person.ref, name: full, upiId: `${person.first}${i}@okbank`.toLowerCase(), bank: 'SBIN', note: 'Robowars', balance: 0 })
+    bank.push({ date: day, side: 'credit', paise: paid, ref: person.ref, name: payer, upiId: `${person.first}${i}@okbank`.toLowerCase(), bank: 'SBIN', note: 'Robowars', balance: 0 })
   }
 }
 for (let i = 0; i < 9; i++) {

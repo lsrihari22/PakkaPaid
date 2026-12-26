@@ -6,7 +6,7 @@ export interface Amount {
 }
 
 const AMOUNT =
-  /^([+\-−–])?\s*(?:₹|rs\.?|inr)?\s*([+\-−–])?\s*(\()?\s*(\d{1,3}(?:,\d{2,3})+|\d+)(?:\.(\d{1,2}))?\s*(\))?\s*(?:₹|inr|rs\.?)?\s*(?:\(?\s*(cr|dr|c|d|credit|debit)\.?\s*\)?)?$/i
+  /^([+\-−–])?\s*(?:₹|rs\.?|inr)?\s*([+\-−–])?\s*(\()?\s*(\d{1,3}(?:,\d{2,3})+|\d+)(?:\.(\d{1,2}))?\s*(?:\/\s*[-–=]?)?\s*(\))?\s*(?:₹|inr|rs\.?)?\s*(?:\(?\s*(cr|dr|c|d|credit|debit)\.?\s*\)?)?$/i
 
 export function parseAmount(text: string): Amount | null {
   const m = AMOUNT.exec(text.replace(/\s+/g, ' ').trim())

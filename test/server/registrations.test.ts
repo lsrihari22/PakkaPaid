@@ -58,6 +58,14 @@ describe('registering', () => {
     await request(app).post(`/api/registrations/${slow}/payments`).send({ ref: newRef() }).expect(200)
   })
 
+  test('300 students behind one campus address can register within minutes', async () => {
+    const { app } = setup(db, { limits: true })
+    const { agent } = await organiser(app, db)
+    const event = await liveEvent(agent)
+    for (let i = 0; i < 300; i += 25) await Promise.all(Array.from({ length: 25 }, () => registered(app, event, {}, newRef())))
+    expect((await listOf(agent, event)).registrations).toHaveLength(300)
+  })
+
   test('questions, names, phones and group sizes are checked', async () => {
     const { app } = setup(db)
     const { agent } = await organiser(app, db)
@@ -86,6 +94,15 @@ describe('registering', () => {
     expect((await request(app).delete(`/api/registrations/${token}/payments/${wrong}`).expect(200)).body).toMatchObject({ state: 'unpaid', refs: [] })
     for (let i = 0; i < 5; i++) await send(newRef()).expect(200)
     await send(newRef()).expect(409)
+  })
+
+  test('a phone number with 91 in front is not taken as a payment number', async () => {
+    const { app } = setup(db)
+    const { agent } = await organiser(app, db)
+    const token = await registered(app, await liveEvent(agent), { phone: '+91 98765 01234' })
+    const { body } = await request(app).post(`/api/registrations/${token}/payments`).send({ ref: '+91 98765 01234' }).expect(400)
+    expect(body.error).toContain('phone number')
+    expect((await pageOf(app, token)).state).toBe('unpaid')
   })
 
   test('a free ticket is confirmed at once', async () => {
@@ -188,6 +205,8 @@ describe('confirming', () => {
     await agent.post(`/api/my/events/${first.id}/confirm`).send({ how: 'statement', items: [confirmItem(row!.id, { refs: [real], paidPaise: 50_000 })] }).expect(200)
     expect((await listOf(agent, second)).usedElsewhere).toEqual([{ ref: real, paise: 50_000, where: 'First event' }])
     expect((await listOf(other.agent, await liveEvent(other.agent))).usedElsewhere).toEqual([])
+    await agent.post(`/api/my/events/${first.id}/change`).send({ action: 'cancel', ids: [row!.id] }).expect(200)
+    expect((await listOf(agent, second)).usedElsewhere).toEqual([{ ref: real, paise: 50_000, where: 'First event' }])
   })
 })
 

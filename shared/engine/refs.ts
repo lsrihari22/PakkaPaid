@@ -1,4 +1,4 @@
-import { addDays, isoDate } from './dates.ts'
+import { addDays, daysBetween, isoDate } from './dates.ts'
 
 const UPI_ID = /(?:\d+-\d{1,3}|[a-z0-9._]+)@[a-z][a-z0-9]*/gi
 const LABELS = new Set(['upi', 'utr', 'rrn', 'ref', 'no', 'id', 'cr', 'dr', 'imps', 'refno', 'txn', 'txnid', 'upiref', 'a', 'm'])
@@ -10,7 +10,7 @@ export function extractRefs(text: string): string[] {
     const run = m[0]
     if (run.length < 12) continue
     const padding = run.slice(0, run.length - 12)
-    if (/[^0]/.test(padding)) continue
+    if (/[^0]/.test(padding) || /^0+$/.test(run)) continue
     const before = /[a-z]+$/i.exec(clean.slice(Math.max(0, m.index - 12), m.index))?.[0]
     if (before && !LABELS.has(before.toLowerCase())) continue
     if (/^[a-z]/i.test(clean.slice(m.index + run.length))) continue
@@ -26,7 +26,7 @@ export function cleanRef(input: string): CleanRef {
   const text = input.trim()
   if (!text) return { ref: null, problem: 'empty' }
   const tight = text.replace(/[\s\-–.]/g, '')
-  if (/^\d{12}$/.test(tight)) return { ref: tight, problem: null }
+  if (/^\d{12}$/.test(tight) && !/^0+$/.test(tight)) return { ref: tight, problem: null }
   const inside = extractRefs(text)
   if (inside.length === 1) return { ref: inside[0]!, problem: null }
   const closed = extractRefs(text.replace(/(?<=\d)[\s\-–]+(?=\d)/g, ''))
@@ -34,7 +34,7 @@ export function cleanRef(input: string): CleanRef {
   if (/^\d(\.\d+)?e\+\d+$/i.test(text)) return { ref: null, problem: 'excel' }
   if (/^T\d{18,}$/i.test(tight)) return { ref: null, problem: 'phonepe' }
   if (/^(CIC|AGI|BCR|CAIS)[\w-]{6,}$/.test(tight)) return { ref: null, problem: 'google' }
-  if (/^\d+$/.test(tight)) return { ref: null, problem: tight.length < 12 ? 'short' : 'long' }
+  if (/^\d+$/.test(tight) && !/^0+$/.test(tight)) return { ref: null, problem: tight.length < 12 ? 'short' : 'long' }
   return { ref: null, problem: 'other' }
 }
 
@@ -64,6 +64,11 @@ export function refDate(ref: string, near: string): string | null {
   if (year < nearYear - 5) year += 10
   const date = addDays(isoDate(year, 1, 1), day - 1)
   return date.slice(0, 4) === String(year) ? date : null
+}
+
+export function daysApart(ref: string, date: string | null) {
+  const made = date && refDate(ref, date)
+  return made ? Math.abs(daysBetween(made, date)) : Infinity
 }
 
 function digitCounts(ref: string) {

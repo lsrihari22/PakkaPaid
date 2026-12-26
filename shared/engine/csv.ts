@@ -1,20 +1,36 @@
 import type { Grid } from './statement.ts'
 
-function delimiterOf(text: string) {
+const THOUSANDS = /(?<![\d.,])\d{1,3}(?:,\d{2,3})+(?=\.\d|[^\d,]|$)/g
+const HELD = '\u0001'
+const hold = (text: string) => text.replace(THOUSANDS, (amount) => amount.replaceAll(',', HELD))
+
+function sameWidth(lines: string[]) {
+  const widths = new Map<number, number>()
+  for (const line of lines) widths.set(line.split(',').length, (widths.get(line.split(',').length) ?? 0) + 1)
+  return Math.max(...widths.values())
+}
+
+function prepare(text: string): { text: string; mark: string } {
   const sample = text.split(/\r?\n/).filter((line) => line.trim()).slice(0, 60)
-  const count = (mark: string) => sample.filter((line) => line.split(mark).length > 2).length
-  return ['\t', ',', ';', '|'].reduce((best, mark) => (count(mark) > count(best) ? mark : best), ',')
+  const held = sample.map((line) => hold(line.replace(/"[^"]*"/g, '')))
+  const count = (mark: string) => held.filter((line) => line.split(mark).length > 2).length
+  const mark = ['\t', ',', ';', '|'].reduce((best, one) => (count(one) > count(best) ? one : best), ',')
+  if (mark !== ',' || !text.includes('"')) {
+    const split = held.some((line) => line.includes(','))
+    if (mark === ',' && !count(',') && !split) return { text: hold(text).replace(/[^\S\r\n]{2,}/g, '\t'), mark: '\t' }
+    if (mark === ',' && sameWidth(held) > sameWidth(sample)) return { text: hold(text), mark }
+  }
+  return { text, mark }
 }
 
 const unwrap = (cell: string) => {
-  const value = cell.trim()
+  const value = cell.replaceAll(HELD, ',').trim()
   const formula = /^="(.*)"$/.exec(value)
   return formula ? formula[1]! : value.replace(/^'(?=[\w+\-₹=@])/, '').replace(/'$/, (mark) => (value.startsWith("'") ? '' : mark))
 }
 
 export function parseCsv(input: string): Grid {
-  const text = input.replace(/^\uFEFF/, '')
-  const mark = delimiterOf(text)
+  const { text, mark } = prepare(input.replace(/^\uFEFF/, '').replaceAll(HELD, ''))
   const grid: Grid = []
   let row: string[] = []
   let cell = ''

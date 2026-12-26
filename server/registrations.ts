@@ -158,9 +158,9 @@ const REF_HELP: Record<string, string> = {
 const MAX_REFS = 5
 
 async function lockByToken(tx: Tx, token: string) {
-  const row = await one<{ id: number; event_id: number; state: State; amount_paise: number; blocked: boolean }>(
+  const row = await one<{ id: number; event_id: number; state: State; amount_paise: number; phone: string; blocked: boolean }>(
     tx,
-    `select r.id, r.event_id, r.state, r.amount_paise, e.blocked_at is not null as blocked from registrations r join events e on e.id = r.event_id where r.token = $1 for update of r`,
+    `select r.id, r.event_id, r.state, r.amount_paise, r.phone, e.blocked_at is not null as blocked from registrations r join events e on e.id = r.event_id where r.token = $1 for update of r`,
     [token],
   )
   if (!row) throw notFound('This registration')
@@ -175,6 +175,7 @@ export async function addPayment(db: Db, token: string, body: z.infer<typeof pay
     const row = await lockByToken(tx, token)
     if (row.state === 'confirmed') throw new HttpError(409, 'Your payment is already confirmed.')
     if (row.state === 'cancelled') throw new HttpError(409, 'This registration was cancelled. Contact the organiser.')
+    if (ref === `91${row.phone}`) throw new HttpError(400, 'That is your phone number. Enter the 12-digit number of the payment.')
     const { n } = (await one<{ n: number }>(tx, 'select count(*) as n from payments where registration_id = $1 and ref <> $2', [row.id, ref]))!
     if (n >= MAX_REFS) throw new HttpError(409, `You can give up to ${MAX_REFS} payment numbers. Remove a wrong one first.`)
     await tx.query('insert into payments (registration_id, ref) values ($1, $2) on conflict do nothing', [row.id, ref])
@@ -213,7 +214,7 @@ export async function listRegistrations(db: Queryable, userId: number, eventId: 
     `select x.ref, r.amount_paise as paise, e.title as where
      from registrations r join events e on e.id = r.event_id
      cross join lateral unnest(case when cardinality(r.confirmed_refs) > 0 then r.confirmed_refs else array(select p.ref from payments p where p.registration_id = r.id) end) as x(ref)
-     where e.user_id = $1 and e.id <> $2 and r.state = 'confirmed' and r.amount_paise > 0`,
+     where e.user_id = $1 and e.id <> $2 and r.confirmed_at is not null and r.state in ('confirmed', 'cancelled') and r.amount_paise > 0`,
     [userId, eventId],
   )
   return { registrations: rows.map(present), usedElsewhere: used }

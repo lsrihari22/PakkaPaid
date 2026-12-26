@@ -1,6 +1,6 @@
 import { parseCsv } from './csv.ts'
 import { pagesToGrid, type Word } from './layout.ts'
-import { readGrid, type Grid, type Statement } from './statement.ts'
+import { hasHeader, mergeStatements, readGrid, type Grid, type Statement } from './statement.ts'
 
 export class FileProblem extends Error {
   constructor(
@@ -103,6 +103,11 @@ function decodeText(data: Uint8Array) {
 }
 
 export async function readGrids(data: Uint8Array, readers: Readers, today: string, password?: string): Promise<Grid[]> {
+  return (await readTables(data, readers, today, password)).map(({ grid }) => grid)
+}
+
+async function readTables(data: Uint8Array, readers: Readers, today: string, password?: string): Promise<{ grid: Grid; unsure: boolean }[]> {
+  const sure = (grids: Grid[]) => grids.map((grid) => ({ grid, unsure: false }))
   if (!data.length) throw new FileProblem('empty', 'This file is empty.')
   if (isPdf(data)) {
     const pages = await pdfPages(await readers.pdf(), data, password)
@@ -111,21 +116,22 @@ export async function readGrids(data: Uint8Array, readers: Readers, today: strin
     }
     return [pagesToGrid(pages, today)]
   }
-  if (startsWith(data, ZIP) || startsWith(data, OLE)) return sheetGrids(await readers.sheet(), data)
+  if (startsWith(data, ZIP) || startsWith(data, OLE)) return sure(sheetGrids(await readers.sheet(), data))
   const text = decodeText(data)
-  if (/^\s*<(html|table|!doctype|\?xml|meta|style|head|div)/i.test(text.slice(0, 500))) return sheetGrids(await readers.sheet(), data)
+  if (/^\s*<(html|table|!doctype|\?xml|meta|style|head|div)/i.test(text.slice(0, 500))) return sure(sheetGrids(await readers.sheet(), data))
   if (/[\u0000-\u0008\u000e-\u001a]/.test(text.slice(0, 4000))) {
     throw new FileProblem('unreadable', 'This kind of file is not supported. Use PDF, Excel or CSV.')
   }
-  return [parseCsv(text)]
+  return sure([parseCsv(text)])
 }
 
 export async function readStatement(data: Uint8Array, readers: Readers, today: string, password?: string): Promise<Statement> {
-  const grids = await readGrids(data, readers, today, password)
-  const statements = grids.map((grid) => readGrid(grid, today))
-  const best = statements.reduce((top, one) => (one.rows.length > top.rows.length ? one : top))
-  if (!best.rows.length) {
+  const read = (await readTables(data, readers, today, password))
+    .map(({ grid, unsure }) => ({ table: hasHeader(grid), statement: readGrid(grid, today, unsure) }))
+    .filter(({ statement }) => statement.rows.length)
+  if (!read.length) {
     throw new FileProblem('unreadable', 'No payments were found in this file. Check that it is the account statement, or try another format such as Excel or CSV.')
   }
-  return best
+  const tables = read.filter(({ table }) => table)
+  return mergeStatements((tables.length ? tables : read).map(({ statement }) => statement))
 }

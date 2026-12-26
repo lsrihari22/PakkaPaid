@@ -3,6 +3,7 @@ import { addDays } from '../../shared/engine/dates.ts'
 import { evidenceOf, match, sameName, type Claim, type Result } from '../../shared/engine/match.ts'
 import { counted, extractRefs, nearestTo, readRefs, refDate, refDistance } from '../../shared/engine/refs.ts'
 import type { Row, Statement } from '../../shared/engine/statement.ts'
+import { explain } from '../../shared/engine/words.ts'
 import { payments, random, upiRef } from './bank.ts'
 
 const TODAY = '2026-12-20'
@@ -48,6 +49,54 @@ describe('who paid', () => {
     const r = one([claim('a', [A]), claim('b', [A])], statement([['2026-12-12', 100_000, A]]))
     expect([r.a!.verdict, r.b!.verdict]).toEqual(['paid', 'paid'])
     expect(r.a!.sharedWith).toEqual(['b'])
+  })
+
+  test('somebody who gives everybody’s numbers does not hide the real payers', () => {
+    const third = '634700001111'
+    const s = statement([['2026-12-12', 50_000, A, 'RAHUL KUMAR'], ['2026-12-12', 50_000, B, 'PRIYA SHA'], ['2026-12-12', 50_000, third, 'RAMESH IYER']])
+    const claims = [
+      claim('rahul', [A], { name: 'Rahul Kumar' }), claim('priya', [B], { name: 'Priya Sharma' }), claim('meera', [third], { name: 'Meera Rao', payer: 'Ramesh Iyer' }),
+      claim('greedy', [A, B, third], { name: 'Aman Verma' }),
+    ]
+    const r = one(claims, s)
+    expect(Object.values(r).map((x) => [x.verdict, x.owner])).toEqual([['reused', 'rahul'], ['reused', 'priya'], ['reused', 'meera'], ['reused', 'rahul']])
+  })
+
+  test('a copied payer name does not take the payment away from the person with that name', () => {
+    const s = statement([['2026-12-12', 50_000, A, 'RAHUL KUMAR']])
+    const r = one([claim('real', [A], { name: 'Rahul Kumar' }), claim('copy', [A], { name: 'Aman Verma', payer: 'Rahul Kumar' })], s)
+    expect([r.real!.owner, r.copy!.owner]).toEqual(['real', 'real'])
+  })
+
+  test('money from an account with another name is pointed out', () => {
+    const s = statement([
+      ['2026-12-12', 50_000, A, 'PRAKASH JADHAV'], ['2026-12-12', 50_000, B, 'SURESH IYER'], ['2026-12-12', 50_000, '634700000001', 'someone@okbank'],
+      ['2026-12-12', 50_000, '634700000002', 'GEETA BHAT'], ['2026-12-12', 100_000, '634700000003', 'KAVYA GOWDA'], ['2026-12-12', 50_000, '634700000004', ''],
+    ])
+    const r = one([
+      claim('stranger', [A], { name: 'Aman Verma' }), claim('father', [B], { name: 'Meera Iyer' }), claim('no name', ['634700000001'], { name: 'Rohan Singh' }),
+      claim('said so', ['634700000002'], { name: 'Dev Mathew', payer: 'Geeta Bhat' }), claim('friend', ['634700000003'], { name: 'Kavya Gowda' }),
+      claim('with friend', ['634700000003'], { name: 'Tanvi Shah' }), claim('blank', ['634700000004'], { name: 'Imran Khan' }),
+    ], s)
+    expect(Object.values(r).every((x) => x.verdict === 'paid')).toBe(true)
+    expect(Object.values(r).filter((x) => x.otherName).map((x) => x.id)).toEqual(['stranger'])
+  })
+
+  test('an old payment for something else is pointed out by its date', () => {
+    const [old, parent] = [upiRef('2026-11-02', random(4)), upiRef('2026-12-08', random(5))]
+    const s = { ...statement([['2026-11-02', 50_000, old, 'DEV MATHEW'], ['2026-12-08', 50_000, parent, 'MEERA IYER'], ['2026-12-12', 50_000, A, 'ROHAN SINGH']]), from: '2026-10-01' }
+    const r = one([
+      claim('old', [old], { name: 'Dev Mathew', since: '2026-12-10' }), claim('paid first', [parent], { name: 'Meera Iyer', since: '2026-12-12' }),
+      claim('normal', [A], { name: 'Rohan Singh', since: '2026-12-10' }),
+    ], s)
+    expect(Object.values(r).map((x) => [x.verdict, x.early])).toEqual([['paid', 38], ['paid', null], ['paid', null]])
+  })
+
+  test('when most names do not fit, the statement shows something else, so nobody is pointed out', () => {
+    const refs = Array.from({ length: 8 }, (_, i) => `63461234560${i}`)
+    const s = statement(refs.map((ref) => ['2026-12-12', 50_000, ref, 'FEST FEE'] as Line))
+    const r = one(refs.map((ref, i) => claim(`p${i}`, [ref], { name: `Person ${'ABCDEFGH'[i]}xyz` })), s)
+    expect(Object.values(r).filter((x) => x.otherName)).toEqual([])
   })
 
   test('a payment that already confirmed somebody cannot confirm somebody else', () => {
@@ -130,6 +179,93 @@ describe('who paid', () => {
   })
 })
 
+describe('when the statement does not settle it', () => {
+  const part = (complete: Statement['complete']): Statement => ({ ...statement([['2026-12-02', 50_000, upiRef('2026-12-02', random(7))], ['2026-12-12', 50_000, B]]), complete })
+
+  test('a day between two statements is not called missing', () => {
+    const s = part([{ from: '2026-12-01', to: '2026-12-05' }, { from: '2026-12-09', to: '2026-12-13' }])
+    const r = one([claim('gap', [upiRef('2026-12-07', random(1))], { on: '2026-12-08' }), claim('fake', [upiRef('2026-12-10', random(2))], { on: '2026-12-10' })], s)
+    expect(r.gap).toMatchObject({ verdict: 'outside', outside: 'gap', day: '2026-12-07' })
+    expect(r.fake).toMatchObject({ verdict: 'missing' })
+  })
+
+  test('the first and the last day of a list may be cut off', () => {
+    const s = part([{ from: '2026-12-02', to: '2026-12-13' }])
+    const r = one([claim('first', [upiRef('2026-12-01', random(1))], { on: '2026-12-01' }), claim('last', [upiRef('2026-12-14', random(2))], { on: '2026-12-14' })], s)
+    expect(r.first).toMatchObject({ verdict: 'outside', outside: 'before', day: '2026-12-01' })
+    expect(r.last).toMatchObject({ verdict: 'outside', outside: 'after', day: '2026-12-14' })
+  })
+
+  test('the missing rest of a payment can be newer than the statement', () => {
+    const s = statement([['2026-12-05', 30_000, A, 'VIKRAM']])
+    const r = one([claim('a', [A, upiRef('2026-12-17', random(1))], { on: '2026-12-17' })], s)
+    expect(r.a).toMatchObject({ verdict: 'outside', outside: 'after', paid: 30_000, due: 50_000 })
+  })
+
+  test('without the day of the answer, the number itself tells the day', () => {
+    const r = one([claim('late', [upiRef('2026-12-18', random(1))], { on: null }), claim('fake', [upiRef('2026-12-10', random(2))], { on: null })], statement([['2026-12-12', 50_000, B]]))
+    expect(r.late).toMatchObject({ verdict: 'outside', outside: 'after' })
+    expect(r.fake!.verdict).toBe('missing')
+  })
+
+  test('a payment to the UPI ID used before needs the statement of that account', () => {
+    const earlier = [{ account: 'old@okbank', until: '2026-12-08' }]
+    const s = statement([['2026-12-12', 50_000, B]])
+    const r = one([claim('before', [upiRef('2026-12-06', random(1))], { on: '2026-12-06', earlier }), claim('after', [upiRef('2026-12-10', random(2))], { on: '2026-12-10', earlier })], s)
+    expect(r.before).toMatchObject({ verdict: 'outside', outside: 'account', account: 'old@okbank' })
+    expect(r.after!.verdict).toBe('missing')
+  })
+
+  test('a number on a line that could not be read is not called missing', () => {
+    expect(one([claim('a', [A])], { ...statement([['2026-12-12', 50_000, B]]), unread: 1, unreadRefs: [A] }).a).toMatchObject({ verdict: 'unread', rows: [] })
+  })
+
+  test('a payment of unknown direction is offered, not confirmed', () => {
+    const s = statement([['2026-12-12', 50_000, A, 'SOUND RENTAL'], ['2026-12-12', 50_000, B, 'PRIYA']])
+    s.rows[0]!.side = 'unknown'
+    const r = one([claim('a', [A]), claim('b', [B])], s)
+    expect(r.a).toMatchObject({ verdict: 'likely', suggestion: { row: 0, why: 'side' } })
+    expect(r.b!.verdict).toBe('paid')
+  })
+
+  test('a similar number is not offered when that payment is too small', () => {
+    const s = statement([['2026-12-12', 5_000, A], ['2026-12-12', 50_000, B]])
+    expect(one([claim('a', ['634612345687'])], s).a).toMatchObject({ verdict: 'missing', suggestion: null })
+  })
+
+  test('only the people who gave the same number are named, not their friends', () => {
+    const s = statement([['2026-12-12', 50_000, A, 'RAHUL KUMAR'], ['2026-12-12', 50_000, B, 'PRIYA SHARMA']])
+    const r = one([claim('rahul', [A], { name: 'Rahul Kumar' }), claim('priya', [B], { name: 'Priya Sharma' }), claim('greedy', [A, B], { name: 'Aman Verma' })], s)
+    expect([r.rahul!.sharedWith, r.priya!.sharedWith]).toEqual([['greedy'], ['greedy']])
+    expect([r.rahul!.rows, r.priya!.rows, r.greedy!.rows]).toEqual([[0], [1], [0, 1]])
+    expect([r.rahul!.owner, r.priya!.owner]).toEqual(['rahul', 'priya'])
+  })
+
+  test('one person of another event with two payments is subtracted once', () => {
+    const s = statement([['2026-12-12', 50_000, A], ['2026-12-12', 50_000, B]])
+    const used = (id?: number) => [A, B].map((ref) => ({ ref, paise: 50_000, where: 'Tech fest', ...(id ? { id } : {}) }))
+    expect(one([claim('a', [A, B])], s, used(7)).a!.verdict).toBe('paid')
+    expect(one([claim('a', [A, B])], s, used()).a!.verdict).toBe('reused')
+  })
+
+  test('every one of these answers has its own sentence', () => {
+    const s: Statement = { ...part([{ from: '2026-12-01', to: '2026-12-05' }, { from: '2026-12-09', to: '2026-12-13' }]), unread: 1, unreadRefs: [A] }
+    const people = [
+      claim('gap', [upiRef('2026-12-07', random(1))], { on: '2026-12-08' }), claim('late', [upiRef('2026-12-18', random(1))], { on: '2026-12-18' }),
+      claim('last', [upiRef('2026-12-14', random(1))], { on: '2026-12-14' }), claim('unread', [A]),
+      claim('account', [upiRef('2026-12-06', random(1))], { on: '2026-12-06', earlier: [{ account: 'old@okbank', until: '2026-12-08' }] }),
+    ]
+    const said = match(people, s, [], TODAY).results.map((result, i) => explain(people[i]!, result, s, String))
+    expect(said).toEqual([
+      'Your statements do not fully cover 7 Dec, the day of this payment.',
+      'Your statement ends on 14 Dec. This payment looks newer.',
+      'This payment looks like it is from 14 Dec, the last day in your file, which may not be complete.',
+      'The number 6346 1234 5678 is in your file, but the line could not be read. Look it up yourself.',
+      'This payment looks like it went to old@okbank, the UPI ID you used before. Add the statement of that account.',
+    ])
+  })
+})
+
 describe('names', () => {
   test.each([
     ['Rahul Kumar', 'RAHUL KUMAR', 1], ['Rahul Kumar', 'MR RAHUL KUMAR', 1], ['Rahul Kumar', 'KUMAR RAHUL', 1], ['Sneha Patil', 'SNEHA PA', 1],
@@ -157,6 +293,11 @@ describe('payment numbers', () => {
     expect(extractRefs('UPI/9876543210@ybl/50100012345678/634612345678')).toEqual([A])
     expect(extractRefs('NEFT-AXNGG34612345678-RAHUL')).toEqual([])
     expect(extractRefs('0000634612345678')).toEqual([A])
+  })
+
+  test('a number made only of zeros is nobody’s payment', () => {
+    expect(readRefs('0000 0000 0000')).toMatchObject({ refs: [], problem: 'other' })
+    expect(extractRefs('CASH DEPOSIT 0000000000000000')).toEqual([])
   })
 
   test('the day inside a payment number', () => {

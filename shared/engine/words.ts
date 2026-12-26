@@ -6,7 +6,7 @@ import type { Row, Statement } from './statement.ts'
 
 export type Tone = 'good' | 'warn' | 'bad' | 'wait'
 
-export const VERDICTS: Verdict[] = ['paid', 'likely', 'reused', 'short', 'missing', 'noref', 'outside']
+export const VERDICTS: Verdict[] = ['paid', 'likely', 'unread', 'reused', 'short', 'missing', 'noref', 'outside']
 
 export const LABELS: Record<Verdict, { label: string; tone: Tone }> = {
   paid: { label: 'Paid', tone: 'good' },
@@ -15,7 +15,8 @@ export const LABELS: Record<Verdict, { label: string; tone: Tone }> = {
   short: { label: 'Paid less', tone: 'bad' },
   missing: { label: 'Not in the statement', tone: 'bad' },
   noref: { label: 'No usable number', tone: 'warn' },
-  outside: { label: 'Newer statement needed', tone: 'wait' },
+  unread: { label: 'Line not readable', tone: 'warn' },
+  outside: { label: 'Another statement needed', tone: 'wait' },
 }
 
 const list = (names: string[]) => {
@@ -61,6 +62,8 @@ export function explain(claim: Claim & { typed?: string }, result: Result, state
     case 'paid':
       return [
         `${arrival(rows)}.`,
+        result.otherName ? 'The name does not fit.' : '',
+        result.early ? `That was ${result.early} days before they registered.` : '',
         others.length ? `The same payment also covers ${list(others)}.` : '',
         result.extra ? `${rupees(result.extra)} more than needed.` : '',
       ].filter(Boolean).join(' ')
@@ -75,14 +78,22 @@ export function explain(claim: Claim & { typed?: string }, result: Result, state
       ].filter(Boolean).join(' ')
     case 'likely': {
       const row = rows[0]!
+      if (result.suggestion!.why === 'side') return `${arrival(rows).replace(' arrived', '')}. This file does not say if that payment came in or went out.`
       return result.suggestion!.why === 'typo'
-        ? `They typed ${number(claim)}, your statement has ${groupDigits(row.refs[0] ?? '')}. ${arrival(rows)}.`
+        ? `They typed ${number(claim)}, your statement has ${groupDigits(row.refs[0] ?? '')}. ${arrival(rows)}.${result.otherName ? ' The name does not fit.' : ''}`
         : `${claim.refs.length ? 'The number does not match' : 'There is no usable number'}, but ${arrival(rows)}.`
     }
-    case 'outside':
-      return result.outside === 'after'
-        ? `Your statement ends on ${shortDate(statement.coveredTo!)}. This payment looks newer.`
-        : `Your statement starts on ${shortDate(statement.from!)}. This payment looks older.`
+    case 'unread':
+      return `The number ${number(claim)} is in your file, but the line could not be read. Look it up yourself.`
+    case 'outside': {
+      const part = rows.length ? `${arrival(rows)}, but the price is ${rupees(result.due)}. ` : ''
+      const which = rows.length ? 'The other payment' : 'This payment'
+      if (result.outside === 'account') return `${part}${which} looks like it went to ${result.account}, the UPI ID you used before. Add the statement of that account.`
+      if (result.outside === 'gap') return `${part}Your statements do not fully cover ${shortDate(result.day!)}, the day of ${rows.length ? 'the other' : 'this'} payment.`
+      const [after, edge] = [result.outside === 'after', shortDate(result.outside === 'after' ? statement.coveredTo! : statement.from!)]
+      if (result.day === (after ? statement.coveredTo : statement.from)) return `${part}${which} looks like it is from ${edge}, the ${after ? 'last' : 'first'} day in your file, which may not be complete.`
+      return after ? `${part}Your statement ends on ${edge}. ${which} looks newer.` : `${part}Your statement starts on ${edge}. ${which} looks older.`
+    }
     case 'missing':
       if (result.reason === 'sent') return 'This number belongs to a payment you sent, not one you received.'
       if (result.reason === 'returned') return 'The money arrived, but it was sent back.'

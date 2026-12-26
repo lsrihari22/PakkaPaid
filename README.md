@@ -8,7 +8,7 @@ QR ticket only to people whose money arrived.
 
 ## Try it
 
-Needs Node 22.13 or newer, pnpm, and PostgreSQL installed. The demo starts its own database server on port 5546.
+Needs Node 22 (22.13 or newer), pnpm, and PostgreSQL installed. The demo starts its own database server on port 5546.
 
 ```
 pnpm install
@@ -23,6 +23,8 @@ The terminal prints the addresses, two logins and a made-up bank statement to dr
 - **Numbers are checked while people type.** PhonePe's own `T…` ID or Google's own ID is explained, not accepted.
 - **Drop in the statement** as PDF (also with a password), Excel or CSV. Everyone is sorted: paid, probably paid
   (a typo, with both numbers shown), same number twice, paid less, not in the statement, or newer statement needed.
+- **A second look where it matters.** A payment from an account with another name, or from long before the person registered, is
+  listed first instead of being confirmed with the rest.
 - **QR tickets** appear on each person's page, and by email if a mail server is set.
 - **Gate scanner** in any phone browser, from a link. Each ticket works once, also with several gates.
 - **Free checker** at `/check` for people who already use a Google Form. No account.

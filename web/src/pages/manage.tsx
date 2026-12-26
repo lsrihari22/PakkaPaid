@@ -24,6 +24,11 @@ const PROBLEMS: Record<ProblemKind, string> = {
 
 const pageLink = (token: string) => `${location.origin}/r/${token}`
 
+export const question = (event: { title: string }, person: { name: string; token: string }, paidOn: string | null) =>
+  `Hi ${person.name.split(' ')[0]}, this is about ${event.title}. The payment with your number ${
+    paidOn ? `is from ${shortDate(paidOn)}, before you registered. Please check the number and correct it here: ${pageLink(person.token)}` : 'came from an account with another name. Whose account is it?'
+  }`
+
 export function reminder(event: { title: string }, person: { name: string; token: string; amountPaise: number; paidPaise: number | null }, state: State, problem: ProblemKind | null) {
   const hello = `Hi ${person.name.split(' ')[0]}, this is about ${event.title}.`
   const link = pageLink(person.token)

@@ -1,6 +1,6 @@
-import { findDate } from './dates.ts'
+import { addDays, detectOrder, findDate } from './dates.ts'
 import { parseAmount } from './money.ts'
-import { extractRefs } from './refs.ts'
+import { daysApart, extractRefs, refDate } from './refs.ts'
 import { readHeader, roleOf, type Columns, type Grid } from './statement.ts'
 
 export interface Word {
@@ -96,9 +96,9 @@ function stack(lines: Line[]): Cell[] {
 }
 
 const HEADING_WORDS =
-  /^(?:[^a-z0-9]*(?:inr|rs|no|nos|number|num|date|dt|amount|amt|balance|withdrawals?|deposits?|dr|cr|debits?|credits?|details?|remarks?|id|type|br|branch|code|time|ref|reference|cheque|chq|value|txn|tran|transaction|and|of|in|rupees|description|narration|particulars|mode|status|account|utr|rrn|upi|instrument|closing|post))+[^a-z0-9]*$/i
+  /^(?:[^a-z0-9]*(?:inr|rs|no|nos|number|num|date|dt|amount|amt|balance|withdrawals?|deposits?|dr|cr|debits?|credits?|details?|remarks?|id|type|br|branch|code|time|ref|reference|cheque|chq|value|txn|tran|transaction|and|of|in|rupees|description|narration|particulars?|mode|status|account|utr|rrn|upi|instrument|closing|post|posting|entry|init|serial|sl|sr|srl|running|available|ledger|money|out|paid|received|name|party|payee|payer|customer|beneficiary|remitter|channel))+[^a-z0-9]*$/i
 
-const isHeading = (line: Line) => line.cells.every((cell) => HEADING_WORDS.test(cell.text))
+const isHeading = (line: Line) => line.cells.every((cell) => HEADING_WORDS.test(cell.text) || !/[\p{L}\d]/u.test(cell.text))
 
 function headerAt(lines: Line[], index: number): Header | null {
   let best: Header | null = null
@@ -109,7 +109,7 @@ function headerAt(lines: Line[], index: number): Header | null {
     if (count > 1 && last.cells.some((cell) => findDate(cell.text, '2099-12-31') || /\d\.\d{2}\b/.test(cell.text))) break
     const cells = stack(group)
     const found = readHeader(cells.map((cell) => cell.text))
-    if (found && found.score >= 3 && (found.score > (best?.score ?? 0) || isHeading(last))) best = { cells, ...found, lines: count }
+    if (found && found.score >= 3 && (count === 1 || isHeading(last))) best = { cells, ...found, lines: count }
   }
   return best
 }
@@ -133,6 +133,7 @@ interface Placed {
   anchor: boolean
   ending: boolean
   text: boolean
+  amounts: number
 }
 
 const ENDING =
@@ -211,7 +212,8 @@ function place(line: Line, header: Header, today: string): Placed {
     put(textColumns.length ? textColumn(cell) : spare, text)
   })
   const whole = line.cells.map((cell) => cell.text).join(' ')
-  return { line, cells, anchor, ending: ENDING.test(whole), text: [...textColumns, spare].some((i) => cells[i]) }
+  const amounts = [columns.credit, columns.debit, columns.amount].filter((i) => i >= 0 && (parseAmount(cells[i]!)?.paise ?? 0) > 0).length
+  return { line, cells, anchor, ending: ENDING.test(whole), text: [...textColumns, spare].some((i) => cells[i]), amounts }
 }
 
 function merge(group: Placed[], anchor: Placed): string[] {
@@ -238,105 +240,199 @@ function byGaps(rows: Placed[]): Placed[][] | null {
   return null
 }
 
-function byStyle(rows: Placed[], above: boolean): Placed[][] {
-  const groups: Placed[][] = []
-  let waiting: Placed[] = []
-  for (const row of rows) {
-    if (row.anchor) {
-      groups.push([...waiting, row])
-      waiting = []
-    } else if (row.ending) waiting = []
-    else if (above) waiting.push(row)
-    else if (groups.length) groups.at(-1)!.push(row)
-    else groups.push([row])
-  }
-  return groups
-}
-
 const hasAnchor = (group: Placed[]) => group.some((row) => row.anchor)
+const spoken = (row: Placed) => row.text && !row.ending
 
-function refsIn(group: Placed[]) {
-  const width = group[0]!.cells.length
-  const refs = new Set<string>()
-  for (let i = 0; i < width; i++) {
-    const parts = group.map((row) => row.cells[i]!).filter(Boolean)
-    for (const ref of [...extractRefs(parts.join(' ')), ...extractRefs(parts.join(''))]) refs.add(ref)
+function numbersIn(group: Placed[]) {
+  const found = new Map<string, number>()
+  group[0]!.cells.forEach((_, i) => {
+    const parts = group.flatMap((row) => (row.ending || !row.cells[i] ? [] : [row.cells[i]!]))
+    const texts = [parts.join(' '), parts.join('')]
+    for (const ref of new Set(texts.flatMap(extractRefs))) {
+      found.set(ref, (found.get(ref) ?? 0) + Math.max(...texts.map((text) => text.split(ref).length - 1)))
+    }
+  })
+  return found
+}
+
+const OPENING = /^\W*(upi(?!\W*(?:\d|ref|id|txn|transaction))\w*|neft|imps|rtgs|n?ach|ecs|atm|pos|dep|wdl|by|to|cash|chq|transfer|trf|received|paid|sent|money|mob|int|interest|bil|mmt)\b/i
+
+function measure(rows: Placed[], dateOf: (anchor: Placed) => string | null) {
+  const anchors = rows.flatMap((row, i) => (row.anchor ? [i] : []))
+  const dates = anchors.map((i) => dateOf(rows[i]!))
+  const running = (count: (row: Placed) => number) => {
+    const sums = [0]
+    for (const row of rows) sums.push(sums.at(-1)! + count(row))
+    return (from: number, to: number) => sums[to]! - sums[from]!
   }
-  return refs.size
-}
-
-function lostLines(groups: Placed[][], continued: boolean) {
-  return groups
-    .filter((group, i) => !hasAnchor(group) && !(continued && i === 0))
-    .flat()
-    .filter((row) => row.text && !row.ending).length
-}
-
-function chooseGroups(rows: Placed[], hint: boolean | null) {
-  const first = rows.findIndex((row) => row.anchor)
-  const last = rows.findLastIndex((row) => row.anchor)
-  const spoken = (list: Placed[]) => list.some((row) => row.text && !row.ending)
-  const [before, after] = [spoken(rows.slice(0, first)), spoken(rows.slice(last + 1))]
-  const above = hint ?? (before === after ? null : before)
-  const options = [
-    { groups: byGaps(rows), above: null },
-    { groups: byStyle(rows, above ?? false), above: above ?? false },
-    { groups: byStyle(rows, !(above ?? false)), above: !(above ?? false) },
-  ]
-  let best: { groups: Placed[][]; above: boolean | null; score: number } | null = null
-  for (const option of options) {
-    if (!option.groups) continue
-    const continued = option.above === false || (option.above === null && above !== true)
-    const right = option.groups.filter((group) => hasAnchor(group) && refsIn(group) === 1).length
-    const mixed = option.groups.filter((group) => refsIn(group) > 1).length
-    const score = right - mixed - 0.2 * lostLines(option.groups, continued)
-    if (score > (best?.score ?? -Infinity)) best = { groups: option.groups, above: option.above, score }
+  const lines = running((row) => (spoken(row) ? 1 : 0))
+  const amounts = running((row) => (row.ending && !row.anchor ? 0 : row.amounts))
+  const known = new Map<number, Map<string, number>>()
+  const numbers = (from: number, to: number) => {
+    const key = from * (rows.length + 1) + to
+    if (!known.has(key)) known.set(key, from < to ? numbersIn(rows.slice(from, to)) : new Map())
+    return known.get(key)!
   }
-  return { groups: best!.groups, above: best!.above ?? above }
+  const days = dates.filter((date) => date !== null).sort()
+  const [first, last] = [days[0] ?? null, days.at(-1) ?? null]
+  const all = new Set(rows.flatMap((_, i) => [...numbers(i, Math.min(rows.length, i + 3)).keys()]))
+  const during = [...all].filter((ref) => {
+    const made = last && refDate(ref, last)
+    return made && first && made >= addDays(first, -3) && made <= addDays(last, 3)
+  })
+  const dated = during.length >= all.size * 0.3
+  const gain = (ref: string, i: number) => (dated ? Math.max(0, 1 - 0.1 * daysApart(ref, dates[i]!)) : 1)
+  const counting = (i: number, from: number, to: number) =>
+    [...numbers(from, to)].filter(([ref]) => !dated || daysApart(ref, dates[i]!) <= 3)
+  return {
+    anchors,
+    lines,
+    given: (groups: Placed[][]) => {
+      let from = 0
+      return groups.flatMap((group) => {
+        from += group.length
+        return hasAnchor(group) ? [counting(anchors.findLastIndex((at) => at < from), from - group.length, from).map(([ref]) => ref).sort().join()] : []
+      })
+    },
+    group: (i: number, from: number, to: number) => {
+      const refs = counting(i, from, to)
+      const number = refs.length === 1 ? gain(refs[0]![0], i) + (refs[0]![1] > 1 ? 0.1 : 0) : refs.length ? -1 : 0
+      const money = amounts(from, to)
+      const text = rows.slice(from, to).find(spoken)?.cells.filter((cell) => /[a-z]{2}/i.test(cell)) ?? []
+      return number + (money === 1 ? 1 : money ? -1 : 0) + (text.some((cell) => OPENING.test(cell)) ? 0.01 : 0)
+    },
+    shared: (i: number, cut: number, to: number) => {
+      if (!i) return 0
+      const mine = numbers(cut, to)
+      return counting(i - 1, i > 1 ? anchors[i - 2]! + 1 : 0, cut).reduce((sum, [ref]) => sum + (mine.has(ref) ? Math.min(gain(ref, i - 1), gain(ref, i)) : 0), 0)
+    },
+  }
 }
 
-export function pagesToGrid(pages: Word[][], today: string): Grid {
+type Measure = ReturnType<typeof measure>
+type Style = 'gaps' | 'below' | 'above' | 'around'
+const STYLES: Style[] = ['gaps', 'below', 'above', 'around']
+
+interface Choice {
+  groups: Placed[][]
+  score: number
+  given: string[]
+}
+
+interface Cut {
+  at: number
+  score: number
+  back: Cut | null
+}
+
+function cutByGaps(rows: Placed[], opening: boolean, { group, shared, lines, given }: Measure): Choice | null {
+  const groups = byGaps(rows)
+  if (!groups) return null
+  let [score, from, i] = [0, 0, 0]
+  groups.forEach((part, position) => {
+    const to = from + part.length
+    if (hasAnchor(part)) {
+      score += group(i, from, to) - shared(i, from, to)
+      i++
+    } else if (position || opening) score -= 0.2 * lines(from, to)
+    from = to
+  })
+  return { groups, score, given: given(groups) }
+}
+
+function cutByStyle(rows: Placed[], style: Style, opening: boolean, { anchors, group, shared, lines, given }: Measure): Choice {
+  const uneven = (from: number, anchor: number, to: number) => {
+    const [above, below] = [lines(from, anchor), lines(anchor + 1, to)]
+    return style === 'below' ? above : style === 'above' ? below : Math.abs(above - below)
+  }
+  const lost = opening || style === 'above' ? 0.2 : 0.05
+  let cuts: Cut[] = Array.from({ length: anchors[0]! + 1 }, (_, at) => ({ at, score: -lost * lines(0, at), back: null }))
+  anchors.forEach((anchor, i) => {
+    const next: Cut[] = []
+    for (let to = anchor + 1; to <= (anchors[i + 1] ?? rows.length); to++) {
+      let best: Cut | null = null
+      for (const cut of cuts) {
+        const score = cut.score + group(i, cut.at, to) - shared(i, cut.at, to) - 0.05 * uneven(cut.at, anchor, to)
+        if (score > (best?.score ?? -Infinity)) best = { at: to, score, back: cut }
+      }
+      next.push(best!)
+    }
+    cuts = next
+  })
+  const ended = cuts.map((cut) => ({ cut, score: cut.score - 0.2 * lines(cut.at, rows.length) }))
+  const { cut, score } = ended.reduce((best, option) => (option.score >= best.score ? option : best))
+  const places: number[] = []
+  for (let at: Cut | null = cut; at; at = at.back) places.unshift(at.at)
+  const groups = [0, ...places].map((from, i) => rows.slice(from, places[i])).filter((group) => group.length)
+  return { groups, score, given: given(groups) }
+}
+
+function choices(rows: Placed[], column: number, opening: boolean, today: string): Record<Style, Choice | null> {
+  const order = detectOrder(rows.map((row) => (row.anchor ? row.cells[column]! : '')))
+  const how = measure(rows, (anchor) => findDate(anchor.cells[column]!, today, order)?.iso ?? null)
+  return {
+    gaps: cutByGaps(rows, opening, how),
+    below: cutByStyle(rows, 'below', opening, how),
+    above: cutByStyle(rows, 'above', opening, how),
+    around: cutByStyle(rows, 'around', opening, how),
+  }
+}
+
+export function pagesToGrid(pages: Word[][], today: string): { grid: Grid; unsure: boolean } {
   const allLines = pages.map(toLines)
   const headers = allLines.map(findHeaders)
   const best = headers.flat().reduce<Header | null>((top, { header }) => (header.score > (top?.score ?? 0) ? header : top), null)
-  if (!best) return looseGrid(allLines.flat(), today)
+  if (!best) return { grid: looseGrid(allLines.flat(), today), unsure: false }
 
   const grid: Grid = []
+  const parts: (string[][] | { rows: Placed[]; options: Record<Style, Choice | null> })[] = []
   let current: Header | null = null
-  let above: boolean | null = null
+  let opening = true
   allLines.forEach((lines, page) => {
     const starts = headers[page]!.filter(({ header }) => header.score >= best.score - 1)
-    let from = 0
     const sections: { header: Header; lines: Line[] }[] = []
-    if (!current) {
+    if (current) sections.push({ header: current, lines: lines.slice(0, starts[0]?.index ?? lines.length) })
+    else {
       const first = starts[0]
-      grid.push(...lines.slice(0, first?.index ?? lines.length).map((line) => line.cells.map((cell) => cell.text)))
-      if (!first) return
-      grid.push(first.header.cells.map((cell) => cell.text))
-    } else {
-      sections.push({ header: current, lines: lines.slice(0, starts[0]?.index ?? lines.length) })
+      parts.push(lines.slice(0, first?.index ?? lines.length).map((line) => line.cells.map((cell) => cell.text)))
+      if (first) parts.push([first.header.cells.map((cell) => cell.text)])
     }
     starts.forEach(({ index, header }, i) => {
       current = header
-      from = index + header.lines
-      sections.push({ header, lines: lines.slice(from, starts[i + 1]?.index ?? lines.length) })
+      sections.push({ header, lines: lines.slice(index + header.lines, starts[i + 1]?.index ?? lines.length) })
     })
-    for (const section of sections) {
-      const rows = section.lines.map((line) => place(line, section.header, today))
+    for (const { header, lines: body } of sections) {
+      const rows = body.map((line) => place(line, header, today))
       if (!rows.some((row) => row.anchor)) {
-        if (rows.length && grid.length && !above) grid.push(...rows.filter((r) => !r.ending).slice(0, 4).map((r) => r.cells))
+        parts.push(rows.filter((row) => !row.ending).slice(0, 4).map((row) => row.cells))
         continue
       }
-      const chosen = chooseGroups(rows, above)
-      above = chosen.above
-      chosen.groups.forEach((group, i) => {
-        const anchor = group.find((row) => row.anchor)
-        if (anchor) grid.push(merge(group.filter((row) => !row.ending || row.anchor), anchor))
-        else if (i === 0 && !above) grid.push(...group.filter((r) => !r.ending).map((r) => r.cells))
-      })
+      parts.push({ rows, options: choices(rows, header.columns.date, opening, today) })
+      opening = false
     }
   })
-  return grid
+  const sections = parts.flatMap((part) => ('options' in part ? [part.options] : []))
+  const total = (style: Style) =>
+    sections.reduce((sum, options) => sum + (options[style]?.score ?? Math.max(...STYLES.map((other) => options[other]?.score ?? -Infinity))), 0)
+  const ranked = STYLES.map((style) => ({ style, score: total(style) })).sort((a, b) => b.score - a.score)
+  const pick = (options: Record<Style, Choice | null>, wanted: Style) => options[wanted] ?? options[ranked.find(({ style }) => options[style])!.style]!
+  const unsure = ranked.slice(1).some(({ style, score }) => {
+    if (ranked[0]!.score - score > 0.3) return false
+    return sections.some((options) => pick(options, ranked[0]!.style).given.some((refs, i) => refs !== pick(options, style).given[i]))
+  })
+  for (const part of parts) {
+    if (!('options' in part)) {
+      grid.push(...part)
+      continue
+    }
+    const { style } = ranked.find((option) => part.options[option.style])!
+    part.options[style]!.groups.forEach((group, i) => {
+      const anchor = group.find((row) => row.anchor)
+      if (anchor) grid.push(merge(group.filter((row) => !row.ending || row.anchor), anchor))
+      else if (i === 0 && style !== 'above') grid.push(...group.filter((row) => !row.ending).map((row) => row.cells))
+    })
+  }
+  return { grid, unsure }
 }
 
 function looseGrid(lines: Line[], today: string): Grid {

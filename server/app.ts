@@ -122,7 +122,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     } satisfies AppInfo)
   })
 
-  api.post('/auth/signup', limit(10, 60), async (req, res) => {
+  api.post('/auth/signup', limit(40, 60), async (req, res) => {
     const body = signupBody.parse(req.body)
     const user = await one<{ id: number; email: string }>(
       db,
@@ -223,13 +223,13 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.send(picture.poster)
   })
 
-  api.post('/events/:slug/registrations', limit(150, 10), async (req, res) => {
+  api.post('/events/:slug/registrations', limit(600, 10), async (req, res) => {
     const body = registrations.registrationBody.parse(req.body)
     const token = await registrations.register(db, param(req, 'slug'), body, (await currentUser(req))?.id ?? null)
     res.status(201).json({ token })
   })
 
-  api.post('/events/:slug/find', limit(20, 60), limit(3, 60, emailKey), async (req, res) => {
+  api.post('/events/:slug/find', limit(200, 60), limit(3, 60, emailKey), async (req, res) => {
     const body = z.object({ email: registrations.email }).parse(req.body)
     if (!mailer.configured) throw new HttpError(409, 'This server cannot send email. Ask the organiser for your link.')
     await registrations.sendLinks(db, config, param(req, 'slug'), body.email)
@@ -246,12 +246,12 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.json(await registrations.ticketPage(db, param(req, 'token')))
   })
 
-  api.post('/registrations/:token/payments', limit(100, 10), async (req, res) => {
+  api.post('/registrations/:token/payments', limit(600, 10), async (req, res) => {
     await registrations.addPayment(db, param(req, 'token'), registrations.paymentBody.parse(req.body))
     res.json(await registrations.ticketPage(db, param(req, 'token')))
   })
 
-  api.delete('/registrations/:token/payments/:ref', limit(100, 10), async (req, res) => {
+  api.delete('/registrations/:token/payments/:ref', limit(600, 10), async (req, res) => {
     await registrations.removePayment(db, param(req, 'token'), param(req, 'ref'))
     res.json(await registrations.ticketPage(db, param(req, 'token')))
   })

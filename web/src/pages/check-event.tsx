@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { indiaDay, shortDate } from '../../../shared/dates.ts'
-import { evidenceOf, match, type Result, type Verdict } from '../../../shared/engine/match.ts'
+import { doubtful, evidenceOf, match, type Result, type UsedElsewhere, type Verdict } from '../../../shared/engine/match.ts'
 import { rupees } from '../../../shared/engine/money.ts'
 import type { Statement } from '../../../shared/engine/statement.ts'
 import type { ConfirmItem, ConfirmResult, OwnEvent, PassInfo, Problem as ProblemKind, Registration, RegistrationList } from '../../../shared/types.ts'
@@ -9,17 +9,22 @@ import { api, whatsApp } from '../api.ts'
 import { Results, StatementInput, type PersonClaim } from '../check.tsx'
 import { PayBox } from '../pay.tsx'
 import { Chip, ErrorText, Field, Loading, Problem, Shell, useAction, useApp, useLoad, useTitle } from '../ui.tsx'
-import { reminder } from './manage.tsx'
+import { question, reminder } from './manage.tsx'
 
 interface EventClaim extends PersonClaim {
   person: Registration
 }
 
 const toClaim = (person: Registration): EventClaim => ({
-  id: String(person.id), name: person.name, due: person.amountPaise, person, settled: person.state === 'confirmed', codes: [person.code],
+  id: String(person.id), name: person.name, payer: person.payerName, due: person.amountPaise, person, settled: person.state === 'confirmed', codes: [person.code],
   refs: person.state === 'confirmed' && person.confirmedRefs.length ? person.confirmedRefs : person.refs,
-  on: person.claimedAt ? indiaDay(person.claimedAt) : null,
+  on: person.claimedAt ? indiaDay(person.claimedAt) : null, since: indiaDay(person.createdAt),
 })
+
+const spentByCancelled = (people: Registration[]): UsedElsewhere[] =>
+  people
+    .filter((person) => person.state === 'cancelled' && person.confirmedAt !== null && person.amountPaise > 0)
+    .flatMap((person) => (person.confirmedRefs.length ? person.confirmedRefs : person.refs).map((ref) => ({ ref, paise: person.amountPaise, where: `${person.name}, whose registration was cancelled` })))
 
 const ASKABLE: Partial<Record<Verdict, ProblemKind>> = { missing: 'missing', short: 'short', reused: 'reused', noref: 'noref' }
 
@@ -38,7 +43,10 @@ export function CheckEvent() {
   useTitle(event.data ? `Check payments, ${event.data.title}` : 'Check payments')
 
   const claims = useMemo(() => (list.data?.registrations ?? []).filter((r) => r.state !== 'cancelled' && r.amountPaise > 0).map(toClaim), [list.data])
-  const outcome = useMemo(() => (statement && list.data ? match(claims, statement, list.data.usedElsewhere, today) : null), [claims, statement, list.data, today])
+  const outcome = useMemo(
+    () => (statement && list.data ? match(claims, statement, [...list.data.usedElsewhere, ...spentByCancelled(list.data.registrations)], today) : null),
+    [claims, statement, list.data, today],
+  )
 
   useEffect(() => {
     if (!statement || !outcome || saved.current === statement) return
@@ -119,15 +127,29 @@ export function CheckEvent() {
           counted={(claim, result) => claim.person.state !== 'unpaid' || result.verdict === 'paid'}
           about={(claim) => (claim.person.state === 'unpaid' ? <Chip tone="plain">Did not send a number</Chip> : claim.person.payerName ? <span className="quiet">Paid by {claim.person.payerName}</span> : null)}
           groupAction={(verdict, all) => {
-            if (verdict === 'paid') return <button type="button" className="button primary" disabled={busy} onClick={() => confirm(all)}>Confirm {all.length === 1 ? 'this person' : `all ${all.length}`}</button>
+            if (verdict === 'paid') {
+              const fitting = all.filter(({ result }) => !doubtful(result))
+              const mixed = fitting.length > 0 && fitting.length < all.length
+              return (
+                <div className="actions">
+                  {mixed && <button type="button" className="button primary" disabled={busy} onClick={() => confirm(fitting)}>Confirm {fitting.length}, leave {all.length - fitting.length}</button>}
+                  <button type="button" className={mixed ? 'button' : 'button primary'} disabled={busy} onClick={() => confirm(all)}>Confirm {all.length === 1 ? 'this person' : `all ${all.length}`}</button>
+                </div>
+              )
+            }
             const problem = ASKABLE[verdict]
             const rest = all.filter(({ claim, result }) => !asked(claim, verdict) && result.owner !== claim.id)
             return problem && rest.length > 0 ? <button type="button" className="button" disabled={busy} onClick={() => ask(verdict, rest)}>Ask {rest.length === 1 ? 'them' : `all ${rest.length}`} to fix it</button> : null
           }}
-          rowAction={(verdict, claim, result) => (
+          rowAction={(verdict, claim, result) => verdict === 'paid' ? doubtful(result) && (
+            <>
+              <button type="button" className="button small" disabled={busy} onClick={() => confirm([{ claim, result }])}>Confirm</button>
+              <a className="button small" href={whatsApp(claim.person.phone, question(own, claim.person, result.otherName ? null : statement!.rows[result.rows[0]!]!.date))} target="_blank" rel="noreferrer">WhatsApp</a>
+            </>
+          ) : (
             <>
               {(verdict === 'likely' || verdict === 'reused') && <button type="button" className="button small" disabled={busy} onClick={() => confirm([{ claim, result }])}>{verdict === 'likely' ? 'Yes, confirm' : result.owner && result.owner !== claim.id ? 'Confirm anyway' : 'Confirm this one'}</button>}
-              {verdict !== 'paid' && verdict !== 'outside' && result.owner !== claim.id && <a className="button small" href={whatsApp(claim.person.phone, reminder(own, { ...claim.person, paidPaise: result.paid }, 'problem', ASKABLE[verdict] ?? 'missing'))} target="_blank" rel="noreferrer">WhatsApp</a>}
+              {verdict !== 'outside' && result.owner !== claim.id && <a className="button small" href={whatsApp(claim.person.phone, reminder(own, { ...claim.person, paidPaise: result.paid }, 'problem', ASKABLE[verdict] ?? 'missing'))} target="_blank" rel="noreferrer">WhatsApp</a>}
               {asked(claim, verdict) && <Chip tone="plain">Already asked</Chip>}
             </>
           )}

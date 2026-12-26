@@ -122,7 +122,7 @@ create index activity_event on activity (event_id, id);
 
 create table purchases (
   id bigint generated always as identity primary key,
-  user_id bigint not null references users on delete cascade,
+  user_id bigint references users on delete set null,
   event_id bigint references events on delete set null,
   event_title text not null,
   ref text not null unique check (ref ~ '^[0-9]{12}$'),

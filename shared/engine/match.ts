@@ -5,22 +5,26 @@ import type { Row, Statement } from './statement.ts'
 export interface Claim {
   id: string
   name: string
+  payer?: string
   due: number
   refs: string[]
   loose?: string[]
   problem?: RefProblem | null
   codes?: string[]
   on?: string | null
+  since?: string | null
   settled?: boolean
+  earlier?: { account: string; until: string }[]
 }
 
 export interface UsedElsewhere {
+  id?: number
   ref: string
   paise: number
   where: string
 }
 
-export type Verdict = 'paid' | 'short' | 'reused' | 'likely' | 'outside' | 'missing' | 'noref'
+export type Verdict = 'paid' | 'short' | 'reused' | 'likely' | 'unread' | 'outside' | 'missing' | 'noref'
 
 export interface Result {
   id: string
@@ -32,10 +36,16 @@ export interface Result {
   sharedWith: string[]
   usedIn: string[]
   owner: string | null
-  suggestion: { row: number; why: 'typo' | 'name' } | null
-  outside: 'before' | 'after' | null
+  otherName: boolean
+  early: number | null
+  suggestion: { row: number; why: 'typo' | 'name' | 'side' } | null
+  outside: 'before' | 'after' | 'gap' | 'account' | null
+  day: string | null
+  account: string | null
   reason: 'sent' | 'returned' | null
 }
+
+export const doubtful = (result: Result) => result.otherName || result.early !== null
 
 export interface Outcome {
   results: Result[]
@@ -82,6 +92,26 @@ export function sameName(given: string, payer: string): 0 | 0.5 | 1 {
   return strong >= 2 || (few.length >= 2 && strong >= 1) ? 1 : 0.5
 }
 
+const readable = (payer: string) => !payer.includes('@') && nameParts(payer).some((part) => part.length >= 3)
+
+function related(given: string, payer: string) {
+  if (sameName(given, payer) > 0) return true
+  const parts = nameParts(given).filter((part) => part.length >= 3)
+  return nameParts(payer).some((other) => other.length >= 3 && parts.some((part) => part.startsWith(other) || other.startsWith(part)))
+}
+
+function fromOther(claims: Claim[], rows: Row[]) {
+  const payers = rows.map((row) => row.payer).filter(readable)
+  const names = claims.flatMap((claim) => [claim.name, claim.payer ?? ''])
+  return payers.length > 0 && !payers.some((payer) => names.some((name) => related(name, payer)))
+}
+
+function daysEarly(claim: Claim, rows: Row[]) {
+  const first = rows.flatMap((row) => (isCredit(row) && row.date ? [row.date] : [])).sort()[0]
+  const days = first && claim.since ? daysBetween(first, claim.since) : 0
+  return days > 7 ? days : null
+}
+
 class Groups {
   private parent = new Map<string, string>()
   find(key: string): string {
@@ -100,6 +130,7 @@ class Groups {
 }
 
 const isCredit = (row: Row) => row.side !== 'debit'
+const sumOf = (rows: Row[]) => rows.reduce((sum, row) => sum + row.paise, 0)
 const tight = (text: string) => text.toUpperCase().replace(/\s+/g, '')
 
 export function match(claims: Claim[], statement: Statement, used: UsedElsewhere[] = [], today: string): Outcome {
@@ -151,7 +182,7 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
   const results = new Map<string, Result>()
   const blank = (claim: Claim): Result => ({
     id: claim.id, verdict: 'missing', due: claim.due, paid: 0, rows: [], extra: 0, sharedWith: [], usedIn: [], owner: null,
-    suggestion: null, outside: null, reason: null,
+    otherName: false, early: null, suggestion: null, outside: null, day: null, account: null, reason: null,
   })
   const lost: Claim[] = []
 
@@ -167,49 +198,74 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
       }
       continue
     }
-    const received = credits.reduce((sum, row) => sum + row.paise, 0)
-    const returned = all.filter((row) => row.side === 'debit').reduce((sum, row) => sum + row.paise, 0)
-    const net = Math.max(0, received - returned)
+    const returned = sumOf(all.filter((row) => row.side === 'debit'))
+    const net = Math.max(0, sumOf(credits) - returned)
     const elsewhere = used.filter((use) => credits.some((row) => row.refs.includes(use.ref) || rowKey(row) === use.ref))
-    const spent =
-      members.filter((claim) => claim.settled).reduce((sum, claim) => sum + claim.due, 0) + elsewhere.reduce((sum, use) => sum + use.paise, 0)
+    const uses = new Map(elsewhere.map((use, i) => [use.id ?? `n${i}`, use.paise]))
+    const spent = members.filter((claim) => claim.settled).reduce((sum, claim) => sum + claim.due, 0) + [...uses.values()].reduce((sum, paise) => sum + paise, 0)
     const left = Math.max(0, net - spent)
     const due = open.reduce((sum, claim) => sum + claim.due, 0)
-    const base = (claim: Claim): Result => ({
-      ...blank(claim),
-      rows: credits.map((row) => row.id),
-      paid: net,
-      sharedWith: members.filter((other) => other.id !== claim.id).map((other) => other.id),
-      usedIn: [...new Set(elsewhere.map((use) => use.where))],
-    })
+    const givers = new Map(credits.map((row) => [row, members.filter((claim) => linked.get(claim.id)!.includes(row))]))
+    const unclear = credits.find((row) => row.side === 'unknown')
+    const base = (claim: Claim): Result => {
+      const mine = credits.filter((row) => givers.get(row)!.includes(claim))
+      const sharers = new Set(mine.flatMap((row) => givers.get(row)!))
+      return {
+        ...blank(claim),
+        rows: mine.map((row) => row.id),
+        paid: Math.max(0, sumOf(mine) - returned),
+        sharedWith: members.filter((other) => other !== claim && sharers.has(other)).map((other) => other.id),
+        usedIn: [...new Set(elsewhere.filter((use) => mine.some((row) => row.refs.includes(use.ref) || rowKey(row) === use.ref)).map((use) => use.where))],
+      }
+    }
     if (net === 0) for (const claim of open) results.set(claim.id, { ...base(claim), reason: 'returned' })
-    else if (left >= due) for (const claim of open) results.set(claim.id, { ...base(claim), verdict: 'paid', extra: left - due })
-    else if (members.length === 1 && !spent) results.set(open[0]!.id, { ...base(open[0]!), verdict: 'short' })
-    else {
-      const named = members.filter((claim) => credits.some((row) => sameName(claim.name, row.payer) === 1))
-      const owner = named.length === 1 ? named[0]!.id : null
-      for (const claim of open) results.set(claim.id, { ...base(claim), verdict: 'reused', owner })
+    else if (left >= due) {
+      for (const claim of open) {
+        const paid: Result = { ...base(claim), verdict: 'paid', extra: left - due, otherName: fromOther(members, credits), early: daysEarly(claim, linked.get(claim.id)!) }
+        results.set(claim.id, unclear ? { ...paid, verdict: 'likely', suggestion: { row: unclear.id, why: 'side' } } : paid)
+      }
+    } else if (members.length === 1 && !spent) {
+      const elsewhen = outsideOf(open[0]!, statement, today, byRef)
+      results.set(open[0]!.id, { ...base(open[0]!), verdict: elsewhen ? 'outside' : 'short', ...elsewhen })
+    } else {
+      const ownerOf = (row: Row) => {
+        const named = givers.get(row)!.filter((claim) => sameName(claim.name, row.payer) === 1)
+        const fitting = named.length ? named : givers.get(row)!.filter((claim) => sameName(claim.payer ?? '', row.payer) === 1)
+        return fitting.length === 1 ? fitting[0]!.id : null
+      }
+      const owners = new Map(credits.map((row) => [row, ownerOf(row)]))
+      for (const claim of open) {
+        const mine = linked.get(claim.id)!.flatMap((row) => owners.get(row) ?? [])
+        const own = credits.filter((row) => owners.get(row) === claim.id)
+        const less = !spent && !returned && own.length > 0 && own.length === base(claim).rows.length && sumOf(own) < claim.due
+        results.set(claim.id, { ...base(claim), verdict: less ? 'short' : 'reused', owner: mine.includes(claim.id) ? claim.id : (mine[0] ?? null) })
+      }
     }
   }
 
   const wishes = new Map<number, string[]>()
   const wish = (claim: Claim, row: Row, why: 'typo' | 'name') => {
-    results.set(claim.id, { ...blank(claim), verdict: 'likely', paid: row.paise, rows: [row.id], suggestion: { row: row.id, why } })
+    results.set(claim.id, { ...blank(claim), verdict: 'likely', paid: row.paise, rows: [row.id], suggestion: { row: row.id, why }, otherName: fromOther([claim], [row]) })
     wishes.set(row.id, [...(wishes.get(row.id) ?? []), claim.id])
   }
   const undecided: Claim[] = []
   const freeRefs = lost.length ? free.map((row) => ({ row, refs: counted(row.refs) })) : []
+  const unread = new Set(statement.unreadRefs)
   for (const claim of lost) {
+    if (claim.refs.some((ref) => unread.has(ref))) {
+      results.set(claim.id, { ...blank(claim), verdict: 'unread' })
+      continue
+    }
     const typed = [...claim.refs.filter((ref) => ref.length === 12), ...(claim.loose ?? [])]
     const isNear = nearestTo(typed, 2)
-    const near = freeRefs.filter(({ refs }) => isNear(refs))
+    const near = freeRefs.filter(({ row, refs }) => row.paise >= claim.due && isNear(refs))
     if (near.length === 1) wish(claim, near[0]!.row, 'typo')
     else undecided.push(claim)
   }
   const byName: Claim[] = []
   for (const claim of undecided) {
-    const outside = claim.refs.length ? outsideOf(claim, statement, today) : null
-    if (outside) results.set(claim.id, { ...blank(claim), verdict: 'outside', outside })
+    const elsewhen = claim.refs.length ? outsideOf(claim, statement, today, byRef) : null
+    if (elsewhen) results.set(claim.id, { ...blank(claim), verdict: 'outside', ...elsewhen })
     else byName.push(claim)
   }
   for (const claim of byName) {
@@ -232,6 +288,9 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
     wishes.delete(row)
   }
 
+  const named = [...results.values()].filter((result) => result.verdict === 'paid' || result.verdict === 'likely')
+  if (named.length >= 5 && named.filter((result) => result.otherName).length > named.length / 2) for (const result of named) result.otherName = false
+
   return {
     results: claims.filter((claim) => !claim.settled).map((claim) => results.get(claim.id)!),
     unclaimed: free.filter((row) => !wishes.has(row.id)).map((row) => row.id),
@@ -244,14 +303,18 @@ function fits(claim: Claim, row: Row) {
   return days >= -2 && days <= 60
 }
 
-function outsideOf(claim: Claim, statement: Statement, today: string): 'before' | 'after' | null {
+function outsideOf(claim: Claim, statement: Statement, today: string, known: Map<string, Row[]>): Pick<Result, 'outside' | 'day' | 'account'> | null {
   const { from, coveredTo } = statement
   if (!from || !coveredTo) return null
-  const anchor = claim.on ?? today
-  const hinted = claim.refs.map((ref) => refDate(ref, anchor)).find((day) => day && daysBetween(day, anchor) >= -1 && daysBetween(day, anchor) <= 60)
-  const day = hinted ?? claim.on
-  if (!day) return null
-  if (day >= coveredTo) return 'after'
-  if (claim.on && claim.on >= addDays(coveredTo, 1) && !hinted) return 'after'
-  return day < from ? 'before' : null
+  const complete = statement.complete ?? [{ from, to: addDays(coveredTo, -1) }]
+  const latest = claim.on ?? today
+  const oldest = addDays(latest, claim.on ? -60 : -400)
+  const made = claim.refs.filter((ref) => !known.has(ref)).flatMap((ref) => refDate(ref, latest) ?? []).filter((day) => day >= oldest && day <= addDays(latest, 1))
+  for (const day of made.length || !claim.on ? made : [claim.on]) {
+    const account = claim.earlier?.find((one) => day <= one.until)?.account
+    if (account) return { outside: 'account', day, account }
+    if (complete.some((span) => day >= span.from && day <= span.to)) continue
+    return { outside: day >= coveredTo ? 'after' : day <= from ? 'before' : 'gap', day, account: null }
+  }
+  return null
 }

@@ -1,7 +1,7 @@
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import type { Db } from '../../server/db.ts'
-import { createTestDb, organiser, setup } from './helpers.ts'
+import { createTestDb, liveEvent, newRef, organiser, setup } from './helpers.ts'
 
 let db: Db
 let drop: () => Promise<void>
@@ -70,6 +70,20 @@ describe('accounts', () => {
     await agent.delete('/api/auth/account').send({ password: 'long enough password' }).expect(403)
     await agent.delete('/api/auth/account').send({ password: 'a brand new password' }).expect(200)
     expect((await db.query('select 1 from users where id = $1', [id])).rowCount).toBe(0)
+  })
+
+  test('a pass stays in the books when the account is deleted, and its number cannot buy another one', async () => {
+    const { app } = setup(db, { env: { OPERATOR_UPI_ID: 'maker@okbank' } })
+    const [buyer, next, boss] = [await organiser(app, db), await organiser(app, db), await organiser(app, db)]
+    await db.query('update users set is_operator = true where id = $1', [boss.id])
+    const [event, other] = [await liveEvent(buyer.agent), await liveEvent(next.agent)]
+    const ref = newRef()
+    await buyer.agent.post(`/api/my/events/${event.id}/pass`).send({ ref }).expect(200)
+    await buyer.agent.delete('/api/auth/account').send({ password: 'long enough password' }).expect(200)
+    await next.agent.post(`/api/my/events/${other.id}/pass`).send({ ref }).expect(409)
+    const { purchases } = (await boss.agent.get('/api/operator')).body
+    expect(purchases).toMatchObject([{ ref, organiser: 'Deleted account', eventTitle: 'Robowars 2027', amountPaise: 29_900 }])
+    await boss.agent.post('/api/operator/purchases').send({ ids: [purchases[0].id], state: 'verified' }).expect(200)
   })
 
   test('requests from other websites are refused', async () => {
