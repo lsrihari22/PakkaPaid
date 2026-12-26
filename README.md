@@ -40,8 +40,9 @@ fails if the file, its password or anyone else's payment is sent.
 
 ## Limits you should know
 
-- The statement layouts were rebuilt from public examples of HDFC, SBI, ICICI, Axis, Kotak, PNB, Canara, Google Pay, PhonePe
-  and Paytm. Real files can differ. When lines cannot be read, the page says how many instead of guessing.
+- **It has not read a real bank statement yet.** The layouts were rebuilt from public examples of HDFC, SBI, ICICI, Axis, Kotak,
+  PNB, Canara, Google Pay, PhonePe and Paytm. Real files can differ. When lines cannot be read, the page says how many
+  instead of guessing.
 - Payments are confirmed when you add a statement, not live.
 - The gate needs internet.
 - One payment used in two events of the same organiser is noticed. With two different organisers it is not.
