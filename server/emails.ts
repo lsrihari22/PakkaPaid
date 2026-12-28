@@ -12,10 +12,16 @@ export interface Message {
 const escape = (value: string) =>
   value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
-const plain = (value: string, max = 100) =>
-  value.replace(/\s+/g, ' ').replace(/(https?:\/\/|www\.)/gi, '').replace(/(?<=[\p{L}\d])\.(?=\p{L})/gu, '. ').trim().slice(0, max)
+function plain(value: string, max = 100) {
+  let text = value.replace(/\s+/g, ' ')
+  for (let before = ''; before !== text; ) {
+    before = text
+    text = text.replace(/[a-z][a-z\d+.-]*:\/+|\/{2,}|www\./gi, '')
+  }
+  return text.replace(/(?<=[\p{L}\d])\.(?=\p{L})/gu, '. ').replace(/(\d)\.(?=\d+\.\d+\.\d)/g, '$1. ').trim().slice(0, max)
+}
 
-const reachable = (contact: string) => (/^[^\s@]+@[^\s@]+$/.test(contact) ? contact : plain(contact))
+const reachable = (contact: string) => (/^[\w.+-]+@[a-z\d-]+(\.[a-z\d-]+)+$/i.test(contact) ? contact : plain(contact))
 
 interface Parts {
   heading: string
@@ -94,24 +100,25 @@ export function problemText(problem: Problem, duePaise: number, paidPaise: numbe
   return PROBLEM_LINES[problem](rupees(duePaise), paidPaise ? rupees(paidPaise) : null)
 }
 
-export function problemEmail(mail: { title: string; name: string; contact: string; url: string; problem: Problem; duePaise: number; paidPaise: number | null }) {
+export function problemEmail(mail: { title: string; name: string; contact: string; url: string; problem: Problem; duePaise: number; paidPaise: number | null; until: Date | null }) {
   const title = plain(mail.title)
   return build(`Your payment for ${title} needs a look`, {
     heading: `Your payment for ${title} needs a look`,
     lines: [
       `Hi ${plain(mail.name, 60)}. ${problemText(mail.problem, mail.duePaise, mail.paidPaise)}`,
       'Open your page, compare the 12-digit number with the one in your UPI app, and correct it.',
+      ...(mail.until ? [`Please do it by ${longDateTime(mail.until)}. After that your place can go to someone else.`] : []),
     ],
     button: { label: 'Check my payment', url: mail.url },
     after: mail.contact ? [`Questions? Contact the organiser: ${reachable(mail.contact)}`] : [],
   })
 }
 
-export function linksEmail(title: string, links: { name: string; ticket: string; url: string }[]) {
+export function linksEmail(title: string, links: { code: string; ticket: string; url: string }[]) {
   const name = plain(title)
   return build(`Your registration for ${name}`, {
     heading: `Your registration for ${name}`,
-    lines: ['Someone, hopefully you, asked for the links to your registrations. Keep them private.', ...links.map((l) => `${plain(l.name, 60)}, ${plain(l.ticket, 60)}: ${l.url}`)],
+    lines: ['Someone, hopefully you, asked for the links to your registrations. Keep them private.', ...links.map((l) => `${plain(l.ticket, 60)}, code ${l.code}: ${l.url}`)],
     ...(links.length === 1 ? { button: { label: 'Open my page', url: links[0]!.url } } : {}),
   })
 }

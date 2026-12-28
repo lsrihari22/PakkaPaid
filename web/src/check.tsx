@@ -256,6 +256,9 @@ export function Results<C extends PersonClaim>({ claims, outcome, statement, sho
             <h3>{TITLES[verdict](list.length, list.map(({ result }) => result))}</h3>
             {groupAction?.(verdict, list)}
           </header>
+          {verdict === 'paid' && outcome.manyNames && (
+            <p className="notice">Many names in this statement do not fit the people who registered, so single ones are not marked. Compare the names yourself before you confirm.</p>
+          )}
           {verdict === 'paid' && doubts > 0 && (
             <p className="quiet">{doubts === 1 ? '1 payment needs a second look, because the name or the date does not fit. It is' : `${doubts} payments need a second look, because the name or the date does not fit. They are`} first in the list. Often a parent or friend paid, but the number can also belong to another payment.</p>
           )}

@@ -143,6 +143,12 @@ describe('spreadsheet statements', () => {
     expect((await read(text(['Date,Details,Debit,Credit,Balance', ...rows].join('\n')))).rows.map((r) => r.refs)).toEqual([['633500000001'], ['633600000002'], ['633700000003']])
   })
 
+  test('a payment number that others wrote into their notes is still found', async () => {
+    const [real, x, y] = ['634612345678', '634600000009', '634600000010']
+    const rows = [`UPI-RAHUL KUMAR-${real},,500.00,1500.00`, `UPI-X-${x}-${real},,1.00,1501.00`, `UPI-X-${y}-${real},,1.00,1502.00`]
+    expect((await read(text(['Date,Details,Debit,Credit,Balance', ...rows.map((row) => `12/12/2026,${row}`)].join('\n')))).rows.map((r) => r.refs)).toEqual([[real], [x], [y]])
+  })
+
   test('files that are not statements are refused with a reason', async () => {
     await expect(read(text(''))).rejects.toMatchObject({ kind: 'empty' })
     await expect(read(text('hello, this is a letter\nno payments here'))).rejects.toMatchObject({ kind: 'unreadable' })

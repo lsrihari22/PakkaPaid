@@ -75,6 +75,8 @@ export interface TicketPage {
   heldUntil: string | null
   soldOut: boolean
   closed: boolean
+  lapsed: boolean
+  retyping: boolean
 }
 
 export type Closed = 'draft' | 'closed' | 'over' | null
@@ -123,6 +125,7 @@ export interface OwnEvent {
   poster: string | null
   tickets: OwnTicket[]
   pass: 'none' | 'waiting' | 'claimed' | 'verified'
+  refusedPass: string | null
   paidConfirmed: number
   deleteOn: string
   lastCheck: { at: string; coveredTo: string | null; paymentsRead: number } | null
@@ -227,6 +230,7 @@ export interface OperatorReport {
   email: string
   reason: string
   contact: string
+  upiIds: string
   createdAt: string
   blocked: boolean
   accountBlocked: boolean

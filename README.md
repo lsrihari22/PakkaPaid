@@ -46,9 +46,10 @@ fails if the file, its password or anyone else's payment is sent.
 - Payments are confirmed when you add a statement, not live.
 - The gate needs internet.
 - One payment used in two events of the same organiser is noticed. With two different organisers it is not.
-- A registration keeps its seat for one hour without a payment number, and one phone number or email can hold five. Someone with
-  many phone numbers can still block seats for a while.
-- Each organiser can send 1,000 emails a day. The rest find their ticket on their page.
+- A registration keeps its seat for one hour without a payment number, and for a day after the organiser asks for a correction.
+  One phone number or email can hold seats for 20 people until the organiser confirms them. Someone with many phone numbers can
+  still block seats.
+- Each organiser can send 1,000 emails a day. The rest find their ticket on their page. Each event sends at most 100 lost links a day.
 
 ## Run it for real
 

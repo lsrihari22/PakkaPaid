@@ -202,6 +202,21 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     res.json({ ok: true })
   })
 
+  api.put('/auth/email', requireUser, limit(10, 60), async (req, res) => {
+    const body = z.object({ email: registrations.email, password: z.string().max(200) }).parse(req.body)
+    const user = userOf(res)
+    if (user.verified_at) throw new HttpError(409, 'This email is already confirmed.')
+    if (!(await auth.checkPassword(body.password, user.password_hash))) throw new HttpError(403, 'That password is not right.')
+    await transaction(db, async (tx) => {
+      if (await one(tx, 'select 1 from users where email = $1 and id <> $2', [body.email, user.id])) throw new HttpError(409, 'There is already an account with this email. Log in there instead.')
+      const changed = await one(tx, 'update users set email = $2 where id = $1 and verified_at is null returning id', [user.id, body.email])
+      if (!changed) throw new HttpError(409, 'This email is already confirmed.')
+      await tx.query('delete from account_tokens where user_id = $1', [user.id])
+    })
+    await sendVerify({ id: user.id, email: body.email })
+    res.json({ ok: true })
+  })
+
   api.delete('/auth/account', requireUser, limit(10, 60), async (req, res) => {
     const body = z.object({ password: z.string().max(200) }).parse(req.body)
     const user = userOf(res)
@@ -209,7 +224,8 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
     if (!(await auth.checkPassword(body.password, user.password_hash))) throw new HttpError(403, 'That password is not right.')
     await transaction(db, async (tx) => {
       await tx.query('select 1 from users where id = $1 for update', [user.id])
-      const own = await many<{ id: number }>(tx, 'select id from events where user_id = $1 order by id for no key update', [user.id])
+      const own = await many<{ id: number; blocked: boolean }>(tx, 'select id, blocked_at is not null as blocked from events where user_id = $1 order by id for no key update', [user.id])
+      if (own.some((event) => event.blocked)) throw new HttpError(403, `One of your event pages was taken down, so the account cannot be deleted now.${askOperator}`)
       await events.removeEvents(tx, own.map(({ id }) => id))
       await tx.query('delete from users where id = $1', [user.id])
     })
@@ -349,7 +365,7 @@ export function createApp({ db, config, mailer, webDir, limits = true }: Deps) {
   })
 
   my.post('/events/:id/change', async (req, res) => {
-    res.json(await registrations.changeRegistrations(db, userOf(res).id, idOf(req), registrations.changeBody.parse(req.body)))
+    res.json(await registrations.changeRegistrations(db, config, userOf(res).id, idOf(req), registrations.changeBody.parse(req.body)))
   })
 
   my.post('/events/:id/checks', async (req, res) => {

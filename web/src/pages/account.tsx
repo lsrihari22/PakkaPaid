@@ -148,6 +148,35 @@ export function Verify() {
   )
 }
 
+function CorrectEmail({ email }: { email: string }) {
+  const { refresh } = useApp()
+  const { busy, error, run } = useAction()
+  const [form, setForm] = useState({ email, password: '' })
+  const [sent, setSent] = useState('')
+  return (
+    <form
+      className="card"
+      aria-label="Correct your email"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void run(async () => {
+          await api('/auth/email', 'PUT', form)
+          await refresh()
+          setSent(form.email)
+          setForm({ ...form, password: '' })
+        })
+      }}
+    >
+      <p>This email is not confirmed yet. If it has a typo, correct it here.</p>
+      <Field label="Correct email" type="email" autoComplete="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+      <Field label="Password for this account" type="password" autoComplete="current-password" required value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+      <ErrorText>{error}</ErrorText>
+      <button className="button" disabled={busy}>Change it and send a link</button>
+      {sent && <p role="status">A new link is on its way to {sent}.</p>}
+    </form>
+  )
+}
+
 export function Account() {
   const { info, refresh } = useApp()
   const navigate = useNavigate()
@@ -164,6 +193,7 @@ export function Account() {
   return (
     <Frame title="Account">
       <p>{me.email}</p>
+      {!me.verified && <CorrectEmail email={me.email} />}
       <form
         className="card"
         onSubmit={(e) => {

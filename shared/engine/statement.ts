@@ -371,7 +371,10 @@ function withoutRepeats(drafts: Draft[]) {
 function withoutConstants(rows: Row[]) {
   const times = new Map<string, number>()
   for (const ref of rows.flatMap((row) => row.refs)) times.set(ref, (times.get(ref) ?? 0) + 1)
-  return rows.map((row) => ({ ...row, refs: row.refs.filter((ref) => times.get(ref)! < 3) }))
+  return rows.map((row) => {
+    const own = row.refs.filter((ref) => times.get(ref)! < 3)
+    return own.length ? { ...row, refs: own } : row
+  })
 }
 
 export function readGrid(grid: Grid, today: string, unsure = false): Statement {

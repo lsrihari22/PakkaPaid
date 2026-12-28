@@ -7,7 +7,7 @@ import { newCode, newToken } from './auth.ts'
 import type { Config } from './config.ts'
 import { many, one, transaction, type Db, type Queryable, type Tx } from './db.ts'
 import { linksEmail, problemEmail, ticketEmail, type Message } from './emails.ts'
-import { closedReason, EVENT_COLUMNS, HOLD_MINUTES, HOLDS_SEAT, ownedEvent, seatsLeft, workingEvent, type EventRow } from './events.ts'
+import { closedReason, EVENT_COLUMNS, HELD_UNTIL, HOLDS_SEAT, ownedEvent, seatsLeft, workingEvent, type EventRow } from './events.ts'
 import { HttpError, notFound } from './http.ts'
 import { enqueue } from './mail.ts'
 import { alreadySpent, type Use } from './spent.ts'
@@ -40,6 +40,8 @@ export const registrationBody = z.object({
 })
 
 const UNPAID_AT_ONCE = 5
+const OPEN_AT_ONCE = 10
+const PEOPLE_AT_ONCE = 20
 
 function answersTo(event: EventRow, given: Record<string, string>) {
   const answers: Record<string, string> = {}
@@ -86,13 +88,15 @@ export async function register(db: Db, slug: string, body: z.infer<typeof regist
     if (amount > MAX_UPI_PAISE) throw new HttpError(400, 'UPI allows up to ₹1,00,000 in one payment. Register in smaller groups.')
     const answers = answersTo(event, body.answers)
     const free = amount === 0
-    if (!free) {
-      const { n } = (await one<{ n: number }>(
-        tx,
-        `select count(*) as n from registrations r where r.event_id = $1 and (r.phone = $2 or r.email = $3) and r.client_key <> $4 and r.state = 'unpaid' and ${HOLDS_SEAT}`,
-        [event.id, body.phone, body.email, body.key],
-      ))!
-      if (n >= UNPAID_AT_ONCE) throw new HttpError(409, `This phone number or email already has ${n} unpaid registrations. Pay for those first, or wait an hour.`)
+    const held = (await one<{ n: number; unpaid: number; people: number }>(
+      tx,
+      `select count(*) as n, count(*) filter (where r.state = 'unpaid') as unpaid, coalesce(sum(r.quantity), 0) as people from registrations r
+       where r.event_id = $1 and (r.phone = $2 or r.email = $3) and r.client_key <> $4 and ${HOLDS_SEAT} and (r.state <> 'confirmed' or r.confirmed_how = 'free')`,
+      [event.id, body.phone, body.email, body.key],
+    ))!
+    if (held.unpaid >= UNPAID_AT_ONCE) throw new HttpError(409, `This phone number or email already has ${held.unpaid} unpaid registrations. Pay for those first, or wait an hour.`)
+    if (held.n >= OPEN_AT_ONCE || held.people + body.quantity > PEOPLE_AT_ONCE) {
+      throw new HttpError(409, `This phone number or email already has ${held.n} registrations for ${held.people} people${free ? '' : ' that the organiser has not confirmed yet'}. Ask the organiser if you need more.`)
     }
     const values = [ticket.id, body.name, body.email, body.phone, body.quantity, amount, answers, free ? 'confirmed' : 'unpaid', free ? new Date() : null, free ? 'free' : null]
     if (before) {
@@ -136,7 +140,9 @@ interface Full {
   state: State
   problem: Problem | null
   problem_at: Date | null
+  late: boolean
   claimed_at: Date | null
+  number_removed_at: Date | null
   confirmed_at: Date | null
   confirmed_how: ConfirmedHow | null
   confirmed_refs: string[]
@@ -155,7 +161,7 @@ export async function ticketPage(db: Queryable, token: string): Promise<TicketPa
   const r = await one<Full & EventRow & { registration_state: State; ticket: string; seats: number | null; taken: number; holds: boolean; held_until: Date; organiser: string }>(
     db,
     `select ${EVENT_COLUMNS}, r.*, r.state as registration_state, t.name as ticket, t.seats, u.name as organiser, ${REFS},
-       ${HOLDS_SEAT} as holds, r.created_at + interval '${HOLD_MINUTES} minutes' as held_until,
+       ${HOLDS_SEAT} as holds, case when r.state = 'problem' then r.problem_at + interval '1 day' else ${HELD_UNTIL} end as held_until,
        (select coalesce(sum(r2.quantity), 0) from registrations r2 where r2.ticket_id = t.id and r2.id <> r.id and ${HOLDS_SEAT.replaceAll('r.', 'r2.')}) as taken
      from registrations r join events e on e.id = r.event_id join tickets t on t.id = r.ticket_id join users u on u.id = e.user_id
      where r.token = $1`,
@@ -164,6 +170,8 @@ export async function ticketPage(db: Queryable, token: string): Promise<TicketPa
   if (!r) throw notFound('This registration')
   if (r.blocked_at) throw new HttpError(410, 'This event page was taken down. Do not pay. If you already paid, contact your bank or call 1930.')
   const state = r.registration_state
+  const soldOut = state !== 'cancelled' && !r.holds && r.seats !== null && r.taken + r.quantity > r.seats
+  const closed = state === 'unpaid' && !r.holds && closedReason(r) !== null
   return {
     event: {
       slug: r.slug, title: r.title, venue: r.venue, startsAt: r.starts_at.toISOString(), contact: r.contact, organiser: r.organiser,
@@ -172,9 +180,10 @@ export async function ticketPage(db: Queryable, token: string): Promise<TicketPa
     pay: { upiId: r.upi_id, payeeName: r.payee_name, business: r.upi_is_business },
     name: r.name, email: r.email, code: r.code, ticket: r.ticket, quantity: r.quantity, amountPaise: r.amount_paise, state, problem: r.problem,
     paidPaise: r.paid_paise, refs: r.refs, payerName: r.payer_name, gateCode: state === 'confirmed' ? r.gate_code : null, entered: r.entered,
-    heldUntil: state === 'unpaid' && r.holds && r.seats !== null ? r.held_until.toISOString() : null,
-    soldOut: state !== 'cancelled' && !r.holds && r.seats !== null && r.taken + r.quantity > r.seats,
-    closed: state === 'unpaid' && !r.holds && closedReason(r) !== null,
+    heldUntil: r.holds && ((state === 'unpaid' && r.seats !== null) || state === 'problem') ? r.held_until.toISOString() : null,
+    soldOut, closed,
+    lapsed: state === 'unpaid' && !r.holds && r.seats !== null && !soldOut && !closed,
+    retyping: state === 'unpaid' && r.number_removed_at !== null,
   }
 }
 
@@ -227,12 +236,12 @@ export async function removePayment(db: Db, token: string, ref: string) {
   await transaction(db, async (tx) => {
     const row = await lockByToken(tx, token)
     if (row.state === 'confirmed') throw new HttpError(409, 'Your payment is already confirmed.')
+    if (row.state === 'cancelled') throw new HttpError(409, 'This registration was cancelled. Contact the organiser.')
     const { rowCount } = await tx.query('delete from payments where registration_id = $1 and ref = $2', [row.id, ref])
     if (!rowCount) return
     await note(tx, row.event_id, row.id, 'payment-removed', ref)
-    if (row.state === 'cancelled') return
     const { n } = (await one<{ n: number }>(tx, 'select count(*) as n from payments where registration_id = $1', [row.id]))!
-    if (!n && row.state === 'checking') await tx.query(`update registrations set state = 'unpaid', claimed_at = null where id = $1`, [row.id])
+    if (!n && row.state === 'checking') await tx.query(`update registrations set state = 'unpaid', claimed_at = null, number_removed_at = now() where id = $1`, [row.id])
   })
 }
 
@@ -313,6 +322,12 @@ const mailTickets = (tx: Tx, config: Config, userId: number, event: EventRow, ro
     message: () => ticketEmail({ event, name: row.name, ticket: row.ticket, quantity: row.quantity, amountPaise: row.amount_paise, code: row.code, gateCode: row.gate_code, url: ticketUrl(config, row.token) }),
   })))
 
+async function freeRoom(tx: Tx, config: Config, event: EventRow) {
+  if (!config.operator.upiId || event.pass_at) return Infinity
+  const { n } = (await one<{ n: number }>(tx, `select count(*) as n from registrations where event_id = $1 and state = 'confirmed' and amount_paise > 0`, [event.id]))!
+  return Math.max(0, config.freePaid - n)
+}
+
 export async function confirm(db: Db, config: Config, mail: boolean, userId: number, eventId: number, body: z.infer<typeof confirmBody>): Promise<ConfirmResult> {
   return transaction(db, async (tx) => {
     const event = await workingEvent(tx, userId, eventId)
@@ -333,11 +348,7 @@ export async function confirm(db: Db, config: Config, mail: boolean, userId: num
         used.map(({ id, ref, paise, event_id, title, name }) => ({ id, ref, paise, where: event_id === eventId ? name : title })),
       )
     }
-    let room = Infinity
-    if (config.operator.upiId && !event.pass_at) {
-      const { n } = (await one<{ n: number }>(tx, `select count(*) as n from registrations where event_id = $1 and state = 'confirmed' and amount_paise > 0`, [eventId]))!
-      room = Math.max(0, config.freePaid - n)
-    }
+    let room = await freeRoom(tx, config, event)
     const result: ConfirmResult = { confirmed: [], waiting: 0, taken: [], full: [], mailed: 0 }
     const chosen: typeof rows = []
     for (const row of rows) {
@@ -396,7 +407,7 @@ export async function markProblems(db: Db, config: Config, mail: boolean, userId
     for (const item of body.items) {
       const row = await one<Full>(
         tx,
-        `update registrations set state = 'problem', problem = $3, paid_paise = $4, problem_at = now()
+        `update registrations r set state = 'problem', problem = $3, paid_paise = $4, problem_at = now(), late = not ${HOLDS_SEAT}
          where id = $1 and event_id = $2 and state in ('unpaid', 'checking', 'problem') and (state <> 'problem' or problem is distinct from $3) returning *`,
         [item.id, eventId, item.problem, item.paidPaise],
       )
@@ -407,43 +418,50 @@ export async function markProblems(db: Db, config: Config, mail: boolean, userId
     const mailed = mail
       ? await mailPeople(tx, userId, 'problem', changed.map(({ row, item }) => ({
           id: row.id, email: row.email,
-          message: () => problemEmail({ title: event.title, name: row.name, contact: event.contact, url: ticketUrl(config, row.token), problem: item.problem, duePaise: row.amount_paise, paidPaise: item.paidPaise }),
+          message: () => problemEmail({ title: event.title, name: row.name, contact: event.contact, url: ticketUrl(config, row.token), problem: item.problem, duePaise: row.amount_paise, paidPaise: item.paidPaise, until: row.late ? null : new Date(row.problem_at!.getTime() + 86400_000) }),
         })))
       : 0
     return { changed: changed.map(({ row }) => row.id), mailed }
   })
 }
 
-export const changeBody = z.object({ action: z.enum(['cancel', 'restore', 'unconfirm']), ids: z.array(z.number().int().positive()).min(1).max(5000) })
+export const changeBody = z.object({ action: z.enum(['cancel', 'cancel-silent', 'restore', 'unconfirm']), ids: z.array(z.number().int().positive()).min(1).max(5000) })
 
-const BACK = `case when amount_paise = 0 then 'confirmed' when exists (select 1 from payments p where p.registration_id = registrations.id) then 'checking' else 'unpaid' end`
+const BACK = `when exists (select 1 from payments p where p.registration_id = registrations.id) then 'checking' else 'unpaid' end`
 
 const CHANGES = {
   cancel: `update registrations set state = 'cancelled', problem = null where event_id = $1 and id = any($2) and state <> 'cancelled' and entered = 0 returning id`,
-  restore: `update registrations set state = ${BACK}, late = false where event_id = $1 and id = any($2) and state = 'cancelled' returning id`,
-  unconfirm: `update registrations set state = ${BACK}, confirmed_at = null, confirmed_how = null, confirmed_refs = '{}', paid_paise = null, paid_on = null
+  'cancel-silent': `update registrations set state = 'cancelled', problem = null where event_id = $1 and id = any($2) and state = 'problem' and problem in ('missing', 'noref')
+    and problem_at < now() - interval '1 day' returning id`,
+  restore: `update registrations set state = case when amount_paise = 0 or confirmed_at is not null then 'confirmed' ${BACK}, late = false where event_id = $1 and id = any($2) and state = 'cancelled' returning id`,
+  unconfirm: `update registrations set state = case ${BACK}, confirmed_at = null, confirmed_how = null, confirmed_refs = '{}', paid_paise = null, paid_on = null
     where event_id = $1 and id = any($2) and state = 'confirmed' and amount_paise > 0 and entered = 0 returning id`,
 }
 
-async function withSeat(tx: Tx, eventId: number, ids: number[]) {
+async function withSeat(tx: Tx, config: Config, event: EventRow, ids: number[]) {
+  const eventId = event.id
   const seats = await seatsLeft(tx, 'event_id', eventId)
-  const rows = await many<{ id: number; ticket_id: number; quantity: number; ticket: string; needs: boolean }>(
+  const rows = await many<{ id: number; ticket_id: number; quantity: number; ticket: string; needs: boolean; paid: boolean }>(
     tx,
-    `select r.id, r.ticket_id, r.quantity, t.name as ticket, r.amount_paise = 0 or exists (select 1 from payments p where p.registration_id = r.id) as needs
+    `select r.id, r.ticket_id, r.quantity, t.name as ticket, r.amount_paise > 0 and r.confirmed_at is not null as paid,
+       r.amount_paise = 0 or r.confirmed_at is not null or ${HELD_UNTIL} > now() or exists (select 1 from payments p where p.registration_id = r.id) as needs
      from registrations r join tickets t on t.id = r.ticket_id where r.event_id = $1 and r.id = any($2) and r.state = 'cancelled' order by r.id for update of r`,
     [eventId, ids],
   )
   const fitting = rows.filter((row) => !row.needs || seats.take(row))
   if (rows.length && !fitting.length) throw new HttpError(409, `No seats are left for ${rows[0]!.ticket}. Raise the number of seats under Edit first.`)
+  const paid = fitting.filter((row) => row.paid).length
+  if (paid && paid > (await freeRoom(tx, config, event))) throw new HttpError(409, 'The free limit of this event is reached. Open “Check payments” to get a pass.')
   return fitting.map(({ id }) => id)
 }
 
-export async function changeRegistrations(db: Db, userId: number, eventId: number, { action, ids }: z.infer<typeof changeBody>) {
+export async function changeRegistrations(db: Db, config: Config, userId: number, eventId: number, { action, ids }: z.infer<typeof changeBody>) {
   return transaction(db, async (tx) => {
-    await ownedEvent(tx, userId, eventId, true)
-    const allowed = action === 'restore' ? await withSeat(tx, eventId, ids) : ids
+    const event = await ownedEvent(tx, userId, eventId, true)
+    const allowed = action === 'restore' ? await withSeat(tx, config, event, ids) : ids
     const changed = (await many<{ id: number }>(tx, CHANGES[action], [eventId, allowed])).map((row) => row.id)
-    if (changed.length) await tx.query('insert into activity (event_id, registration_id, kind) select $1, id, $3 from unnest($2::bigint[]) as x(id)', [eventId, changed, action])
+    if (changed.length) await tx.query('insert into activity (event_id, registration_id, kind) select $1, id, $3 from unnest($2::bigint[]) as x(id)', [eventId, changed, action === 'cancel-silent' ? 'cancel' : action])
+    if (changed.length && action !== 'restore') await tx.query(`delete from emails where registration_id = any($1) and status = 'queued' and kind in ('ticket', 'problem')`, [changed])
     return { changed }
   })
 }
@@ -476,13 +494,33 @@ export async function saveCheck(db: Queryable, userId: number, eventId: number, 
   await db.query('insert into checks (event_id, covered_to, payments_read, summary) values ($1, $2, $3, $4)', [eventId, body.coveredTo, body.paymentsRead, JSON.stringify(body.summary)])
 }
 
+const LINKS_PER_EVENT = 100
+const LINKS_PER_ADDRESS = 5
+
 export async function sendLinks(db: Db, config: Config, slug: string, address: string) {
-  const rows = await many<{ token: string; name: string; ticket: string; title: string }>(
-    db,
-    `select r.token, r.name, t.name as ticket, e.title from registrations r join events e on e.id = r.event_id join tickets t on t.id = r.ticket_id join users u on u.id = e.user_id
-     where e.slug = $1 and r.email = $2 and r.state <> 'cancelled' and e.blocked_at is null and u.verified_at is not null order by r.id desc limit 10`,
-    [slug, address],
-  )
-  if (!rows.length) return
-  await enqueue(db, { kind: 'links', to: address }, linksEmail(rows[0]!.title, rows.map((row) => ({ name: row.name, ticket: row.ticket, url: ticketUrl(config, row.token) }))))
+  await transaction(db, async (tx) => {
+    const event = await one<{ id: number; title: string }>(
+      tx,
+      'select e.id, e.title from events e join users u on u.id = e.user_id where e.slug = $1 and e.blocked_at is null and u.verified_at is not null for no key update of e',
+      [slug],
+    )
+    if (!event) return
+    await tx.query('select pg_advisory_xact_lock(724418, hashtext($1))', [address])
+    const sent = (await one<{ event: number; address: number }>(
+      tx,
+      `select count(*) filter (where r.event_id = $1) as event, count(*) filter (where m.recipient = $2) as address
+       from emails m join registrations r on r.id = m.registration_id where m.kind = 'links' and m.created_at > now() - interval '24 hours' and (r.event_id = $1 or m.recipient = $2)`,
+      [event.id, address],
+    ))!
+    if (sent.event >= LINKS_PER_EVENT) throw new HttpError(429, 'Too many people asked for their page today. Ask the organiser for your link.')
+    if (sent.address >= LINKS_PER_ADDRESS) return
+    const rows = await many<{ id: number; token: string; code: string; ticket: string }>(
+      tx,
+      `select r.id, r.token, r.code, t.name as ticket from registrations r join tickets t on t.id = r.ticket_id
+       where r.event_id = $1 and r.email = $2 and r.state <> 'cancelled' order by r.id desc limit 10`,
+      [event.id, address],
+    )
+    if (!rows.length) return
+    await enqueue(tx, { kind: 'links', to: address, registrationId: rows[0]!.id }, linksEmail(event.title, rows.map((row) => ({ code: row.code, ticket: row.ticket, url: ticketUrl(config, row.token) }))))
+  })
 }

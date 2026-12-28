@@ -18,6 +18,7 @@ export function VerifyNotice() {
     <div className="notice">
       <p>We sent a link to {info.me.email}. Confirm your email to publish events.</p>
       {sent ? <p role="status">Sent again. Check the spam folder too.</p> : <button type="button" className="link" disabled={busy} onClick={() => run(async () => (await api('/auth/verify/resend', 'POST'), setSent(true)))}>Send it again</button>}
+      <p>Wrong address? <Link to="/app/account">Correct it</Link>.</p>
       <ErrorText>{error}</ErrorText>
     </div>
   )

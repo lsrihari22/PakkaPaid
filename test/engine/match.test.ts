@@ -99,6 +99,24 @@ describe('who paid', () => {
     expect(Object.values(r).filter((x) => x.otherName)).toEqual([])
   })
 
+  test('the result says so when many names do not fit', () => {
+    const at = (names: string[]) => {
+      const refs = names.map((_, i) => `63461234561${i}`)
+      const people = ['Rahul Kumar', 'Priya Sharma', 'Dev Mathew', 'Meera Iyer', 'Kabir Nair', 'Sana Hegde']
+      return match(refs.map((ref, i) => claim(people[i]!, [ref], { name: people[i]! })), statement(refs.map((ref, i) => ['2026-12-12', 50_000, ref, names[i]!] as Line)), [], '2026-12-20')
+    }
+    const few = at(['PRAKASH JADHAV', 'PRIYA SHARMA', 'DEV MATHEW', 'MEERA IYER', 'KABIR NAIR', 'WATER SUPPLIER'])
+    expect([few.manyNames, few.results.filter((r) => r.otherName).length]).toEqual([false, 2])
+    const many = at(['PRAKASH JADHAV', 'SURESH BABU', 'GEETA BHAT', 'MEERA IYER', 'KABIR NAIR', 'WATER SUPPLIER'])
+    expect([many.manyNames, many.results.filter((r) => r.otherName).length]).toEqual([true, 0])
+  })
+
+  test('two people with the same number in an unreadable line are named to each other', () => {
+    const C = '634511112222'
+    const r = one([claim('a', [A]), claim('b', [A]), claim('c', [C])], { ...statement([['2026-12-12', 50_000, B]]), unread: 1, unreadRefs: [A, C] })
+    expect([r.a, r.b, r.c].map((x) => [x!.verdict, x!.sharedWith])).toEqual([['unread', ['b']], ['unread', ['a']], ['unread', []]])
+  })
+
   test('a payment that already confirmed somebody cannot confirm somebody else', () => {
     const s = statement([['2026-12-12', 50_000, A, 'RAHUL KUMAR']])
     const r = one([claim('old', [A], { settled: true, name: 'Rahul Kumar' }), claim('new', [A])], s)

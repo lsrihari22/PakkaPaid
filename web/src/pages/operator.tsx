@@ -22,7 +22,7 @@ export function Operator() {
   const outcome = useMemo(() => {
     if (!statement) return null
     const found = match(claims, statement, [], today)
-    return { ...found, results: found.results.map((result) => ({ ...result, otherName: false })) }
+    return { ...found, manyNames: false, results: found.results.map((result) => ({ ...result, otherName: false })) }
   }, [claims, statement, today])
   if (error && !data) return <Shell><Problem error={error} retry={reload} /></Shell>
   if (!data) return <Shell><Loading /></Shell>
@@ -55,10 +55,10 @@ export function Operator() {
                 <Chip tone={p.state === 'verified' ? 'good' : p.state === 'rejected' ? 'bad' : 'wait'}>{p.state === 'claimed' ? 'To verify' : p.state === 'verified' ? 'Verified' : 'Refused'}</Chip>
               </div>
               <p>{[p.eventTitle, p.email].filter(Boolean).join(', ')}, <span className="number">{groupDigits(p.ref)}</span>, {shortDate(p.createdAt)}</p>
-              {p.state === 'claimed' && (
+              {p.state !== 'verified' && (
                 <div className="acts">
                   <button type="button" className="button small" disabled={busy} onClick={() => decide([String(p.id)], 'verified')}>Verify</button>
-                  <button type="button" className="button small" disabled={busy} onClick={() => decide([String(p.id)], 'rejected')}>Refuse</button>
+                  {p.state === 'claimed' && <SureButton className="button small" busy={busy} sure="Yes, the money did not arrive" onClick={() => decide([String(p.id)], 'rejected')}>Refuse</SureButton>}
                 </div>
               )}
             </li>
@@ -74,6 +74,7 @@ export function Operator() {
               <div className="who"><strong>{r.title}</strong>{!r.eventId ? <Chip tone="plain">Event deleted</Chip> : r.blocked && <Chip tone="bad">Taken down</Chip>}{r.accountBlocked && <Chip tone="bad">Organiser blocked</Chip>}</div>
               <p>{r.reason}{r.contact && ` (${r.contact})`}</p>
               <p className="quiet">{r.organiser}, {r.email}, {longDateTime(r.createdAt)}</p>
+              {r.upiIds && <p className="quiet">UPI ID when it was reported: {r.upiIds}</p>}
               <div className="acts">
                 {r.eventId && <a className="button small" href={`/e/${r.slug}`} target="_blank" rel="noreferrer">Open</a>}
                 {r.eventId && !r.accountBlocked && <button type="button" className="button small" disabled={busy} onClick={() => block(`events/${r.eventId}`, !r.blocked)}>{r.blocked ? 'Put back online' : 'Take down'}</button>}

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router'
 import { indiaDay, shortDate } from '../../../shared/dates.ts'
 import { doubtful, evidenceOf, match, type Result, type UsedElsewhere, type Verdict } from '../../../shared/engine/match.ts'
 import { rupees } from '../../../shared/engine/money.ts'
+import { groupDigits } from '../../../shared/engine/refs.ts'
 import type { Statement } from '../../../shared/engine/statement.ts'
 import type { ConfirmItem, ConfirmResult, OwnEvent, PassInfo, Problem as ProblemKind, Registration, RegistrationList } from '../../../shared/types.ts'
 import { api, whatsApp } from '../api.ts'
@@ -21,6 +22,8 @@ const toClaim = (person: Registration, earlier: EventClaim['earlier']): EventCla
   on: person.claimedAt ? indiaDay(person.claimedAt) : null, since: indiaDay(person.createdAt),
   earlier,
 })
+
+const MONEY_CAME: Verdict[] = ['short', 'reused']
 
 const people = (n: number) => (n === 1 ? '1 person' : `${n} people`)
 
@@ -45,7 +48,7 @@ function newsOf(result: ConfirmResult, names: Map<number, string>, mail: boolean
   return {
     good: n ? `${people(n)} confirmed. ${tickets}` : '',
     bad: [
-      result.taken.length ? `Not confirmed: ${who(result.taken.map((one) => one.id))}. ${where.length ? `The payment was already used for ${someNames(where)}.` : 'The money does not cover them all.'} See “Number used twice” below.` : '',
+      result.taken.length ? `Not confirmed: ${who(result.taken.map((one) => one.id))}. ${where.length ? `The payment was already used for ${someNames(where)}.` : 'The money does not cover them all.'} Look at them below. If it is right all the same, choose “Confirm anyway”.` : '',
       result.full.length ? `Not confirmed: ${who(result.full.map((one) => one.id))}. No seats are left for ${full.join(' and ')}. Raise the seats under Edit, or return the money.` : '',
     ].filter(Boolean),
   }
@@ -133,7 +136,11 @@ export function CheckEvent() {
       }
     })
   const confirm = (picked: Picked[], force = false) => send({ how: 'statement', force, items: picked.map(({ claim, result }) => toItem(claim, result)) })
-  const confirmUnread = (claim: EventClaim) => send({ how: 'manual', force: false, items: [{ id: claim.person.id, payments: [], paidPaise: null, paidOn: null }] })
+  const confirmUnread = (claim: EventClaim) =>
+    send({
+      how: 'manual', force: refused.includes(claim.person.id),
+      items: [{ id: claim.person.id, payments: [{ refs: claim.refs.filter((ref) => statement!.unreadRefs?.includes(ref)), paise: claim.due }], paidPaise: null, paidOn: null }],
+    })
 
   const ask = (verdict: Verdict, picked: Picked[]) =>
     run(async () => {
@@ -154,8 +161,12 @@ export function CheckEvent() {
   const cancel = (picked: Picked[]) =>
     run(async () => {
       let n = 0
-      for (const part of inParts(picked)) n += (await api<{ changed: number[] }>(`/my/events/${id}/change`, 'POST', { action: 'cancel', ids: part.map(({ claim }) => claim.person.id) })).changed.length
-      setNews({ good: `${people(n)} cancelled. You can restore them on the event page.`, bad: [] })
+      for (const part of inParts(picked)) n += (await api<{ changed: number[] }>(`/my/events/${id}/change`, 'POST', { action: 'cancel-silent', ids: part.map(({ claim }) => claim.person.id) })).changed.length
+      const stay = picked.length - n
+      setNews({
+        good: n ? `${people(n)} cancelled. You can restore them on the event page.` : '',
+        bad: stay ? [`${people(stay)} answered in the meantime and ${stay === 1 ? 'was' : 'were'} not cancelled. Look at the list again.`] : [],
+      })
       await Promise.all([list.reload(), event.reload()])
     })
 
@@ -196,6 +207,11 @@ export function CheckEvent() {
         {news.bad.map((text) => <p key={text} className="notice bad" role="alert">{text}</p>)}
       </div>
       {own.pass === 'waiting' && <p className="notice">Your payment for the event pass is being checked. You can confirm more people once it is verified.</p>}
+      {own.refusedPass && (
+        <p className="notice bad">
+          Your payment {groupDigits(own.refusedPass)} for the event pass was not found.{info.operatorEmail ? ` If the number is right, write to ${info.operatorEmail}.` : ''} If it had a typo, enter the right number when you confirm more people.
+        </p>
+      )}
       {limited && <Pass event={own} waiting={waiting} onDone={bought} />}
       <ErrorText>{error}</ErrorText>
       {outcome && (
@@ -210,19 +226,21 @@ export function CheckEvent() {
           groupAction={(verdict, all) => {
             if (verdict === 'paid' && oneByOne) return null
             if (verdict === 'paid') {
-              const fitting = all.filter(({ result }) => !doubtful(result))
-              const mixed = fitting.length > 0 && fitting.length < all.length
+              const ready = all.filter((one) => !against(one))
+              const fitting = ready.filter(({ result }) => !doubtful(result))
+              const mixed = fitting.length > 0 && fitting.length < ready.length
+              if (!ready.length) return null
               return (
                 <div className="actions">
-                  {mixed && <button type="button" className="button primary" disabled={busy} onClick={() => confirm(fitting)}>Confirm {fitting.length}, leave {all.length - fitting.length}</button>}
-                  <button type="button" className={mixed ? 'button' : 'button primary'} disabled={busy} onClick={() => confirm(all)}>Confirm {all.length === 1 ? 'this person' : `all ${all.length}`}</button>
+                  {mixed && <button type="button" className="button primary" disabled={busy} onClick={() => confirm(fitting)}>Confirm {fitting.length}, leave {ready.length - fitting.length}</button>}
+                  <button type="button" className={mixed ? 'button' : 'button primary'} disabled={busy} onClick={() => confirm(ready)}>Confirm {ready.length === 1 ? 'this person' : `all ${ready.length}`}</button>
                 </div>
               )
             }
             if (!ASKABLE[verdict]) return null
             const rest = all.filter(({ claim, result }) => !asked(claim, verdict) && result.owner !== claim.id)
             const [n, whom] = [rest.length, rest.length < all.length ? 'the other' : rest.length === 1 ? 'them' : 'all']
-            const quiet = all.filter(({ claim }) => silent(claim, verdict))
+            const quiet = MONEY_CAME.includes(verdict) ? [] : all.filter(({ claim }) => silent(claim, verdict))
             const owners = oneByOne || verdict !== 'reused' ? [] : all.filter((one) => one.result.owner === one.claim.id && !against(one))
             return (
               <div className="actions">
@@ -232,15 +250,15 @@ export function CheckEvent() {
               </div>
             )
           }}
-          rowAction={(verdict, claim, result) => verdict === 'paid' ? (doubtful(result) || oneByOne) && (
+          rowAction={(verdict, claim, result) => verdict === 'paid' ? (doubtful(result) || oneByOne || against({ claim, result })) && (
             <>
-              <button type="button" className="button small" disabled={busy} onClick={() => confirm([{ claim, result }])}>Confirm</button>
+              <button type="button" className="button small" disabled={busy} onClick={() => confirm([{ claim, result }], against({ claim, result }))}>{against({ claim, result }) ? 'Confirm anyway' : 'Confirm'}</button>
               {doubtful(result) && <a className="button small" href={whatsApp(claim.person.phone, question(own, claim.person, result.otherName ? null : statement!.rows[result.rows[0]!]!.date))} target="_blank" rel="noreferrer">WhatsApp</a>}
             </>
           ) : (
             <>
               {(verdict === 'likely' || verdict === 'reused') && <button type="button" className="button small" disabled={busy} onClick={() => confirm([{ claim, result }], against({ claim, result }))}>{against({ claim, result }) ? 'Confirm anyway' : verdict === 'likely' ? 'Yes, confirm' : 'Confirm this one'}</button>}
-              {verdict === 'unread' && <SureButton className="button small" busy={busy} sure={`Yes, I got ${rupees(claim.due)}`} onClick={() => confirmUnread(claim)}>Confirm by hand</SureButton>}
+              {verdict === 'unread' && <SureButton className="button small" busy={busy} sure={`Yes, I got ${rupees(claim.due)}`} onClick={() => confirmUnread(claim)}>{refused.includes(claim.person.id) ? 'Confirm anyway' : 'Confirm by hand'}</SureButton>}
               {!['outside', 'unread'].includes(verdict) && result.owner !== claim.id && result.suggestion?.why !== 'side' && <a className="button small" href={whatsApp(claim.person.phone, reminder(own, { ...claim.person, paidPaise: result.paid }, 'problem', ASKABLE[verdict] ?? 'missing'))} target="_blank" rel="noreferrer">WhatsApp</a>}
               {asked(claim, verdict) && <Chip tone="plain">{silent(claim, verdict) ? `Asked on ${shortDate(claim.person.problemAt!)}` : 'Already asked'}</Chip>}
             </>

@@ -27,7 +27,10 @@ export async function buyPass(db: Db, config: Config, userId: number, eventId: n
       `insert into purchases (user_id, event_id, event_title, ref, payer_name, amount_paise) values ($1, $2, $3, $4, $5, $6) on conflict (ref) do nothing returning id`,
       [userId, eventId, event.title, ref, body.payerName, config.passPaise],
     )
-    if (!added) throw new HttpError(409, 'This payment number was used before.')
+    if (!added) {
+      const own = await one(tx, `select 1 from purchases where ref = $1 and user_id = $2 and state = 'rejected'`, [ref, userId])
+      throw new HttpError(409, own ? `This payment was not found.${config.operator.email ? ` If the number is right, write to ${config.operator.email}.` : ' Check the number.'}` : 'This payment number was used before.')
+    }
     if (rejected!.n === 0) await tx.query('update events set pass_at = now() where id = $1', [eventId])
   })
 }
@@ -62,8 +65,9 @@ export const reportBody = z.object({ reason: z.string().trim().min(5, 'Say in a 
 
 export async function report(db: Queryable, slug: string, body: z.infer<typeof reportBody>) {
   const { rowCount } = await db.query(
-    `insert into reports (event_id, event_title, organiser, organiser_email, reason, contact)
-     select e.id, e.title, u.name, u.email, $2, $3 from events e join users u on u.id = e.user_id where e.slug = $1 and e.status <> 'draft'`,
+    `insert into reports (event_id, event_title, organiser, organiser_email, reason, contact, upi_ids)
+     select e.id, e.title, u.name, u.email, $2, $3, (select string_agg(distinct x.id, ', ') from (select e.upi_id as id union all select one ->> 'upiId' from jsonb_array_elements(e.earlier_upi) one) x)
+     from events e join users u on u.id = e.user_id where e.slug = $1 and e.status <> 'draft'`,
     [slug, body.reason, body.contact],
   )
   if (!rowCount) throw notFound('This event')
@@ -71,7 +75,7 @@ export async function report(db: Queryable, slug: string, body: z.infer<typeof r
 
 export async function listReports(db: Queryable): Promise<OperatorReport[]> {
   const rows = await many<{
-    id: number; event_id: number | null; event_title: string; slug: string | null; organiser: string; organiser_email: string; reason: string; contact: string
+    id: number; event_id: number | null; event_title: string; slug: string | null; organiser: string; organiser_email: string; reason: string; contact: string; upi_ids: string
     created_at: Date; blocked: boolean; account_blocked: boolean
   }>(
     db,
@@ -79,7 +83,7 @@ export async function listReports(db: Queryable): Promise<OperatorReport[]> {
      from reports r left join events e on e.id = r.event_id left join users u on u.email = r.organiser_email where r.closed_at is null order by r.id desc limit 500`,
   )
   return rows.map((r) => ({
-    id: r.id, eventId: r.event_id, title: r.event_title, slug: r.slug, organiser: r.organiser, email: r.organiser_email, reason: r.reason, contact: r.contact,
+    id: r.id, eventId: r.event_id, title: r.event_title, slug: r.slug, organiser: r.organiser, email: r.organiser_email, reason: r.reason, contact: r.contact, upiIds: r.upi_ids,
     createdAt: r.created_at.toISOString(), blocked: r.blocked, accountBlocked: r.account_blocked,
   }))
 }

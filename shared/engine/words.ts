@@ -84,7 +84,7 @@ export function explain(claim: Claim & { typed?: string }, result: Result, state
         : `${claim.refs.length ? 'The number does not match' : 'There is no usable number'}, but ${arrival(rows)}.`
     }
     case 'unread':
-      return `The number ${number(claim)} is in your file, but the line could not be read. Look it up yourself.`
+      return `The number ${number(claim)} is in your file, but the line could not be read. Look it up yourself.${others.length ? ` ${list(others)} gave the same number, so check that the money covers everyone.` : ''}`
     case 'outside': {
       const also = [...others, ...result.usedIn]
       const part = also.length ? `One of the numbers was also given for ${list(also)}. ` : rows.length ? `${arrival(rows)}, but the price is ${rupees(result.due)}. ` : ''

@@ -9,8 +9,9 @@ import { HttpError, notFound } from './http.ts'
 
 export const KEEP_DAYS = 180
 export const HOLD_MINUTES = 60
+export const HELD_UNTIL = `(greatest(r.created_at, r.number_removed_at) + interval '${HOLD_MINUTES} minutes')`
 export const HOLDS_SEAT = `(not r.late and (r.state in ('checking', 'confirmed') or (r.state = 'problem' and r.problem_at > now() - interval '1 day')
-  or (r.state = 'unpaid' and r.created_at > now() - interval '${HOLD_MINUTES} minutes')))`
+  or (r.state = 'unpaid' and ${HELD_UNTIL} > now())))`
 
 export interface EventRow {
   id: number
@@ -185,6 +186,10 @@ export async function seatsLeft(tx: Tx, column: 'id' | 'event_id', value: number
 export async function updateEvent(db: Db, userId: number, id: number, body: EventBody, passwordOk: (password: string) => Promise<boolean>) {
   return transaction(db, async (tx) => {
     const event = await ownedEvent(tx, userId, id, true)
+    const startsAt = Date.parse(body.startsAt)
+    if (startsAt !== event.starts_at.getTime() && startsAt < Date.now() - 86400_000 && (await one(tx, 'select 1 from registrations where event_id = $1 limit 1', [id]))) {
+      throw new HttpError(400, 'This date has already passed, and people have registered. Check the day and the year.', { field: 'startsAt' })
+    }
     const moved = event.upi_id !== '' && event.upi_id !== body.upiId
     const guarded = moved && event.status !== 'draft'
     if (guarded && !(body.password && (await passwordOk(body.password)))) {
@@ -225,6 +230,7 @@ export async function eventForOwner(db: Queryable, userId: number, id: number): 
     [id],
   )
   const purchase = await one<{ state: string }>(db, `select state from purchases where event_id = $1 and state <> 'rejected' order by state = 'verified' desc limit 1`, [id])
+  const refused = purchase || event.pass_at ? undefined : await one<{ ref: string }>(db, `select ref from purchases where event_id = $1 and state = 'rejected' order by id desc limit 1`, [id])
   return {
     id: event.id, slug: event.slug, title: event.title, description: event.description, venue: event.venue,
     startsAt: event.starts_at.toISOString(), closesAt: event.closes_at?.toISOString() ?? null,
@@ -233,6 +239,7 @@ export async function eventForOwner(db: Queryable, userId: number, id: number): 
     poster: posterUrl(event),
     tickets: tickets.map((t): OwnTicket => ({ id: t.id, name: t.name, pricePaise: t.price_paise, seats: t.seats, taken: t.taken, confirmed: t.confirmed, archived: t.archived })),
     pass: event.pass_at ? (purchase?.state === 'claimed' ? 'claimed' : 'verified') : purchase?.state === 'claimed' ? 'waiting' : 'none',
+    refusedPass: refused?.ref ?? null,
     paidConfirmed: paid!.n,
     deleteOn: addDays(indiaDay(event.starts_at), KEEP_DAYS),
     lastCheck: check ? { at: check.created_at.toISOString(), coveredTo: check.covered_to, paymentsRead: check.payments_read } : null,
@@ -331,7 +338,8 @@ export async function removeEvents(tx: Tx, ids: number[]) {
 
 export async function deleteEvent(db: Db, userId: number, id: number) {
   await transaction(db, async (tx) => {
-    await ownedEvent(tx, userId, id, true)
+    const event = await ownedEvent(tx, userId, id, true)
+    if (event.blocked_at) throw new HttpError(403, `${TAKEN_DOWN} It cannot be deleted while people may need its data.`)
     await removeEvents(tx, [id])
   })
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router'
-import { timeOf } from '../../../shared/dates.ts'
+import { longDateTime, timeOf } from '../../../shared/dates.ts'
 import { rupees } from '../../../shared/engine/money.ts'
 import { groupDigits } from '../../../shared/engine/refs.ts'
 import type { Problem as ProblemKind, TicketPage } from '../../../shared/types.ts'
@@ -12,9 +12,9 @@ import { CopyButton, ErrorText, Field, Loading, Problem, Shell, useAction, useLo
 import { eventLine } from './event.tsx'
 
 const WHAT_TO_DO: Record<ProblemKind, (page: TicketPage) => string> = {
-  missing: (p) => `Your payment of ${rupees(p.amountPaise)} was not in the organiser’s bank statement. Compare the number below with the one in your UPI app. If your app says the payment failed, pay again.`,
+  missing: (p) => `Your payment of ${rupees(p.amountPaise)} was not in the organiser’s bank statement. Compare the number below with the one in your UPI app, and send the right one. If your app says the payment failed, pay again.`,
   short: (p) => `${p.paidPaise ? rupees(p.paidPaise) : 'Less than the full amount'} arrived, but the price is ${rupees(p.amountPaise)}. Pay the rest and add that payment number too.`,
-  reused: () => 'Someone else gave the same payment number, and the money covers only one of you. Check that you typed the number of your own payment.',
+  reused: () => 'Someone else gave the same payment number, and the money covers only one of you. If this is your own payment, send the number again and write whose account paid. If not, send the right number.',
   noref: (p) => `Your payment of ${rupees(p.amountPaise)} could not be matched. Add the 12-digit payment number from your UPI app.`,
 }
 
@@ -96,7 +96,7 @@ function Payment({ page, token, setPage }: { page: TicketPage; token: string; se
     <>
       <header className="page-head">
         <p className="quiet">{event.title}</p>
-        <h1>{checking ? 'Your payment is being checked' : page.state === 'problem' ? 'Your payment needs a look' : page.soldOut ? 'All seats are taken' : page.closed ? 'Registration is closed' : `Pay ${rupees(page.amountPaise)}`}</h1>
+        <h1>{checking ? 'Your payment is being checked' : page.state === 'problem' ? 'Your payment needs a look' : page.soldOut ? 'All seats are taken' : page.closed ? 'Registration is closed' : page.retyping ? 'Enter the right payment number' : `Pay ${rupees(page.amountPaise)}`}</h1>
         <p>{page.name}, {page.ticket}{page.quantity > 1 && ` for ${page.quantity} people`}</p>
       </header>
       {checking && !page.soldOut && (
@@ -104,7 +104,14 @@ function Payment({ page, token, setPage }: { page: TicketPage; token: string; se
           The organiser compares your number with the bank statement. This can take a day or two. Your QR ticket then appears on this page{event.contact ? '' : '.'}{event.contact && `, and you can ask ${event.contact} if you are in a hurry.`}
         </p>
       )}
-      {page.state === 'problem' && <p className="notice bad" role="alert">{WHAT_TO_DO[page.problem!](page)}</p>}
+      {page.state === 'problem' && (
+        <div className="notice bad" role="alert">
+          <p>{WHAT_TO_DO[page.problem!](page)}</p>
+          {page.heldUntil && <p>Please do it by {longDateTime(page.heldUntil)}. After that your place can go to someone else.</p>}
+          {event.contact && <p>Questions? Ask the organiser{ask}.</p>}
+        </div>
+      )}
+      {page.retyping && !late && <p className="notice"><strong>Already paid? Do not pay again.</strong> Enter the right number below.{page.heldUntil && ` Your seat is kept until ${timeOf(page.heldUntil)}.`}</p>}
       {late ? (
         <p className="notice bad" role="alert">
           {page.state === 'unpaid' ? (
@@ -114,18 +121,19 @@ function Payment({ page, token, setPage }: { page: TicketPage; token: string; se
           )}
         </p>
       ) : (
-        page.state === 'unpaid' && (
+        page.state === 'unpaid' && !page.retyping && (
           <section className="card">
             <h2>1. Pay {pay.payeeName}</h2>
+            {page.lapsed && <p className="notice bad"><strong>Your seat is no longer reserved.</strong> There are still seats. If you pay now, enter the number at once, or the last seat may go to someone else.</p>}
             {page.heldUntil && <p>Your seat is kept until {timeOf(page.heldUntil)}. Enter the payment number below before then.</p>}
             <PayBox upiId={pay.upiId} payeeName={pay.payeeName} paise={page.amountPaise} note={page.code} business={pay.business} />
           </section>
         )
       )}
       <PaymentNumber page={page} token={token} setPage={setPage} />
-      {page.state === 'problem' && !page.soldOut && (
+      {(page.state === 'problem' || page.retyping) && !late && (
         <details className="card">
-          <summary>Pay {page.problem === 'short' ? 'the rest' : 'again'}</summary>
+          <summary>{page.retyping ? 'I have not paid yet' : `Pay ${page.problem === 'short' ? 'the rest' : 'again'}`}</summary>
           <PayBox upiId={pay.upiId} payeeName={pay.payeeName} paise={page.problem === 'short' && page.paidPaise ? Math.max(100, page.amountPaise - page.paidPaise) : page.amountPaise} note={page.code} business={pay.business} />
         </details>
       )}
@@ -151,7 +159,7 @@ function PaymentNumber({ page, token, setPage }: { page: TicketPage; token: stri
 
   return (
     <section className="card">
-      <h2>{page.refs.length ? 'Payment numbers you gave' : page.soldOut || page.closed ? 'Already paid?' : '2. Enter the payment number'}</h2>
+      <h2>{page.refs.length ? 'Payment numbers you gave' : page.soldOut || page.closed ? 'Already paid?' : page.retyping ? 'Payment number' : '2. Enter the payment number'}</h2>
       {page.refs.length > 0 && (
         <ul className="refs">
           {page.refs.map((one) => (

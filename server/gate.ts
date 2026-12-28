@@ -14,10 +14,11 @@ interface Person {
   entered: number
   entered_at: Date | null
   entry_key: string | null
+  just_now: boolean
   state: State
 }
 
-const PERSON = `r.id, r.event_id, r.name, r.code, r.quantity, r.entered, r.entered_at, r.entry_key, r.state, (select t.name from tickets t where t.id = r.ticket_id) as ticket`
+const PERSON = `r.id, r.event_id, r.name, r.code, r.quantity, r.entered, r.entered_at, r.entry_key, coalesce(r.entered_at > now() - interval '2 minutes', false) as just_now, r.state, (select t.name from tickets t where t.id = r.ticket_id) as ticket`
 
 const present = (p: Person): GatePerson => ({
   id: p.id, name: p.name, ticket: p.ticket, code: p.code, quantity: p.quantity, entered: p.entered, enteredAt: p.entered_at?.toISOString() ?? null, state: p.state,
@@ -59,7 +60,7 @@ export async function scan(db: Db, token: string, { code, attempt }: z.infer<typ
   const person = await one<Person>(db, `select ${PERSON} from registrations r where r.gate_code = $1`, [code])
   if (!person) return { result: 'unknown', person: null }
   if (person.event_id !== event.id) return { result: 'other-event', person: null }
-  if (attempt && person.entry_key === attempt && person.quantity === 1 && person.entered === 1) return { result: 'in', person: present(person) }
+  if (attempt && person.entry_key === attempt && person.just_now && person.quantity === 1 && person.entered === 1) return { result: 'in', person: present(person) }
   const result = person.state === 'cancelled' ? 'cancelled' : person.state !== 'confirmed' ? 'unpaid' : person.entered >= person.quantity ? 'already' : 'group'
   return { result, person: present(person) }
 }

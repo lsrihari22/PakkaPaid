@@ -51,6 +51,7 @@ export const doubtful = (result: Result) => result.otherName || result.early !==
 export interface Outcome {
   results: Result[]
   unclaimed: number[]
+  manyNames: boolean
 }
 
 export function rowKey(row: Row) {
@@ -258,7 +259,8 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
   const unread = new Set(statement.unreadRefs)
   for (const claim of lost) {
     if (claim.refs.some((ref) => unread.has(ref))) {
-      results.set(claim.id, { ...blank(claim), verdict: 'unread' })
+      const sharedWith = claims.filter((other) => other !== claim && other.refs.some((ref) => unread.has(ref) && claim.refs.includes(ref))).map((other) => other.id)
+      results.set(claim.id, { ...blank(claim), verdict: 'unread', sharedWith })
       continue
     }
     const typed = [...claim.refs.filter((ref) => ref.length === 12), ...(claim.loose ?? [])]
@@ -294,11 +296,13 @@ export function match(claims: Claim[], statement: Statement, used: UsedElsewhere
   }
 
   const named = [...results.values()].filter((result) => result.verdict === 'paid' || result.verdict === 'likely')
-  if (named.length >= 5 && named.filter((result) => result.otherName).length > named.length / 2) for (const result of named) result.otherName = false
+  const manyNames = named.length >= 5 && named.filter((result) => result.otherName).length > named.length / 2
+  if (manyNames) for (const result of named) result.otherName = false
 
   return {
     results: claims.filter((claim) => !claim.settled).map((claim) => results.get(claim.id)!),
     unclaimed: free.filter((row) => !wishes.has(row.id)).map((row) => row.id),
+    manyNames,
   }
 }
 
